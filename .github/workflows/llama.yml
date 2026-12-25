@@ -163,6 +163,15 @@ jobs:
           curl -fsSL https://ollama.com/install.sh | sh
           echo "ollama version: $(ollama --version)"
 
+          # install.sh may enable a systemd service bound to 127.0.0.1:11434.
+          # The workflow starts ollama itself (with OLLAMA_HOST=0.0.0.0:11434)
+          # so that tunneled requests with a public Host header are accepted.
+          if command -v systemctl >/dev/null 2>&1; then
+            sudo systemctl disable ollama 2>/dev/null || true
+            sudo systemctl stop ollama 2>/dev/null || true
+            sudo rm -f /etc/systemd/system/ollama.service
+          fi
+
       - name: Install localtunnel
         if: inputs.tunnel_mode == 'localtunnel'
         shell: bash
@@ -392,6 +401,14 @@ jobs:
 
           if [ "$READY" != "1" ]; then
             echo "Ollama server did not become ready in time" >&2
+            exit 1
+          fi
+
+          # If we started the server ourselves, make sure it is still alive
+          # (e.g. it may have died because port 11434 was already in use).
+          if [ -f "$PID_FILE" ] && ! kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+            echo "Ollama server process is not running (see $LOG)" >&2
+            tail -n 50 "$LOG" >&2 || true
             exit 1
           fi
 
