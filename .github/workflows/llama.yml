@@ -31,11 +31,12 @@ on:
         default: ""
         type: string
       tunnel_mode:
-        description: "Tunnel mode: 'localtunnel' = free random https://*.loca.lt URL (no account/domain needed); 'quick' = free random https://*.trycloudflare.com URL; 'named' = Cloudflare named tunnel via CLOUDFLARE_TUNNEL_TOKEN secret + public_url/TUNNEL_PUBLIC_URL"
+        description: "Tunnel mode: '21tunnel' = stable https://llm-localllm.21tunnel.com via MYTUNNEL_MASTER_API_KEY secret; 'localtunnel' = free random https://*.loca.lt URL; 'quick' = free random https://*.trycloudflare.com URL; 'named' = Cloudflare named tunnel via CLOUDFLARE_TUNNEL_TOKEN secret + public_url/TUNNEL_PUBLIC_URL"
         required: false
-        default: localtunnel
+        default: 21tunnel
         type: choice
         options:
+          - 21tunnel
           - localtunnel
           - quick
           - named
@@ -159,6 +160,86 @@ jobs:
           echo "LT_NODE_PATH=$LT_DIR/node_modules" >> "$GITHUB_ENV"
 
           NODE_PATH="$LT_DIR/node_modules" node -e 'console.log("localtunnel version:", require("localtunnel/package.json").version)'
+
+      - name: Install 21tunnel
+        if: inputs.tunnel_mode == '21tunnel'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          BIN_DIR="$RUNNER_TEMP/21tunnel-bin"
+          mkdir -p "$BIN_DIR"
+
+          BASE="https://login.21tunnel.com/dl/latest"
+          curl -fsSL "$BASE/mytunnel-linux-x86_64" -o "$BIN_DIR/mytunnel"
+          curl -fsSL "$BASE/SHA256SUMS" -o "$BIN_DIR/SHA256SUMS"
+
+          EXPECTED="$(awk '$2 == "mytunnel-linux-x86_64" { print $1 }' "$BIN_DIR/SHA256SUMS")"
+          ACTUAL="$(sha256sum "$BIN_DIR/mytunnel" | awk '{ print $1 }')"
+
+          if [ -z "$EXPECTED" ] || [ "$EXPECTED" != "$ACTUAL" ]; then
+            echo "mytunnel SHA256 verification failed (expected ${EXPECTED:-missing}, got $ACTUAL)" >&2
+            exit 1
+          fi
+
+          chmod +x "$BIN_DIR/mytunnel"
+          echo "MYTUNNEL_BIN=$BIN_DIR/mytunnel" >> "$GITHUB_ENV"
+
+          echo "mytunnel version: $("$BIN_DIR/mytunnel" --version)"
+
+      - name: Mint 21tunnel project key
+        if: inputs.tunnel_mode == '21tunnel'
+        shell: bash
+        env:
+          MYTUNNEL_MASTER_API_KEY: ${{ secrets.MYTUNNEL_MASTER_API_KEY }}
+          MYTUNNEL_PROJECT: localllm
+        run: |
+          set -euo pipefail
+
+          if [ -z "${MYTUNNEL_MASTER_API_KEY:-}" ]; then
+            echo "Missing repository secret MYTUNNEL_MASTER_API_KEY" >&2
+            exit 1
+          fi
+
+          TOKEN_FILE="$RUNNER_TEMP/mytunnel-project.key"
+          MINT_OUT="$RUNNER_TEMP/mytunnel-mint.env"
+          MINT_ERR="$RUNNER_TEMP/mytunnel-mint.err"
+          umask 077
+
+          echo "Minting project-scoped 21tunnel key for project $MYTUNNEL_PROJECT ..."
+
+          if ! MYTUNNEL_API_KEY="$MYTUNNEL_MASTER_API_KEY" \
+              "$MYTUNNEL_BIN" projects keys mint "$MYTUNNEL_PROJECT" \
+              --ttl 12 \
+              --name "gha-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+              --output-env \
+              > "$MINT_OUT" 2> "$MINT_ERR"; then
+            sed -E 's/mtk_[A-Za-z0-9_-]+/<redacted>/g' "$MINT_ERR" >&2 || true
+            echo "Failed to mint 21tunnel project key" >&2
+            exit 1
+          fi
+
+          CHILD_KEY="$(sed -n 's/^export MYTUNNEL_API_KEY=//p' "$MINT_OUT" | head -1 | tr -d "'\"")"
+          rm -f "$MINT_OUT" "$MINT_ERR"
+
+          case "$CHILD_KEY" in
+            mtk_master_*)
+              echo "Mint returned a master key instead of a project key" >&2
+              exit 1
+              ;;
+            mtk_*)
+              ;;
+            *)
+              echo "Could not parse minted 21tunnel project key" >&2
+              exit 1
+              ;;
+          esac
+
+          printf '%s' "$CHILD_KEY" > "$TOKEN_FILE"
+          chmod 600 "$TOKEN_FILE"
+          echo "MYTUNNEL_TOKEN_FILE=$TOKEN_FILE" >> "$GITHUB_ENV"
+
+          echo "Project-scoped 21tunnel key minted (valid 12h)."
 
       - name: Download model from GitHub Release
         shell: bash
@@ -351,11 +432,15 @@ jobs:
           TUNNEL_PID=""
 
           cleanup() {
-            echo "Stopping Cloudflare tunnel..."
+            echo "Stopping tunnel..."
 
             if [ -n "${TUNNEL_PID:-}" ]; then
               kill "$TUNNEL_PID" 2>/dev/null || true
               wait "$TUNNEL_PID" 2>/dev/null || true
+            fi
+
+            if [ -n "${MYTUNNEL_TOKEN_FILE:-}" ]; then
+              rm -f "$MYTUNNEL_TOKEN_FILE"
             fi
 
             echo "Stopping llama-server..."
@@ -376,7 +461,53 @@ jobs:
 
           URL=""
 
-          if [ "$TUNNEL_MODE" = "localtunnel" ]; then
+          if [ "$TUNNEL_MODE" = "21tunnel" ]; then
+            # 21tunnel: stable reserved subdomain on the localllm project.
+            # Uses the short-lived project key minted for this run.
+
+            if [ -z "${MYTUNNEL_TOKEN_FILE:-}" ] || [ ! -s "$MYTUNNEL_TOKEN_FILE" ]; then
+              echo "Missing minted 21tunnel project key file" >&2
+              exit 1
+            fi
+
+            echo ""
+            echo "Starting 21tunnel..."
+
+            "$MYTUNNEL_BIN" http 11434 \
+              --subdomain llm \
+              --token-file "$MYTUNNEL_TOKEN_FILE" \
+              > "$LOG" 2>&1 &
+
+            TUNNEL_PID=$!
+
+            for i in $(seq 1 90); do
+              URL=$(
+                grep -Eao 'https://[A-Za-z0-9.-]+\.21tunnel\.com' "$LOG" |
+                  head -1 || true
+              )
+
+              if [ -n "$URL" ]; then
+                break
+              fi
+
+              if ! kill -0 "$TUNNEL_PID" 2>/dev/null; then
+                cat "$LOG"
+                echo "21tunnel failed"
+                exit 1
+              fi
+
+              sleep 2
+            done
+
+            if [ -z "$URL" ]; then
+              cat "$LOG"
+              echo "Could not obtain 21tunnel URL"
+              exit 1
+            fi
+
+            echo ""
+            echo "21tunnel URL: $URL"
+          elif [ "$TUNNEL_MODE" = "localtunnel" ]; then
             # Free LocalTunnel reverse tunnel: no account or domain needed.
             # The hostname is assigned randomly and changes on every run.
 
@@ -511,7 +642,7 @@ jobs:
 
             URL="${PUBLIC_URL%/}"
           else
-            echo "Unsupported tunnel_mode: $TUNNEL_MODE (expected 'quick' or 'named')" >&2
+            echo "Unsupported tunnel_mode: $TUNNEL_MODE (expected '21tunnel', 'localtunnel', 'quick' or 'named')" >&2
             exit 1
           fi
 
@@ -521,7 +652,7 @@ jobs:
 
           if [ -n "$URL" ]; then
             echo ""
-            echo "Cloudflare URL: $URL"
+            echo "Public URL: $URL"
             echo ""
             echo "Testing public llama.cpp API..."
 
@@ -562,7 +693,7 @@ jobs:
                 "$URL/v1/models" || true
 
               echo ""
-              echo "===== CLOUDFLARED LOG ====="
+              echo "===== TUNNEL LOG ====="
 
               cat "$LOG"
 
@@ -583,7 +714,7 @@ jobs:
             echo "No public hostname is known for the named tunnel."
             echo "Named tunnel is connected; skipping public API verification."
             echo "A named tunnel route needs a domain in Cloudflare (Public Hostname -> HTTP -> 127.0.0.1:11434)."
-            echo "For a free URL with no domain, run with tunnel_mode=quick (default)."
+            echo "For a stable URL without a domain, use tunnel_mode=21tunnel (default); for a random URL, use localtunnel or quick."
           fi
 
           # Publish connection details.
@@ -596,7 +727,9 @@ jobs:
             echo "| Model | \`$MODEL\` |"
             echo "| Engine | llama.cpp (prebuilt) |"
             echo "| Model source | GitHub Release \`model-qwen2.5-7b-instruct\` (3 parts, SHA-256 verified) |"
-            if [ "$TUNNEL_MODE" = "localtunnel" ]; then
+            if [ "$TUNNEL_MODE" = "21tunnel" ]; then
+              echo "| Tunnel | 21tunnel (\`https://llm-localllm.21tunnel.com\`, stable reserved subdomain) |"
+            elif [ "$TUNNEL_MODE" = "localtunnel" ]; then
               echo "| Tunnel | LocalTunnel reverse tunnel (\`scripts/localtunnel.js\`, free random loca.lt URL) |"
             elif [ "$TUNNEL_MODE" = "quick" ]; then
               echo "| Tunnel | Cloudflare Quick Tunnel (\`tools/cloudflared.yml\`, free random trycloudflare.com URL) |"
@@ -654,7 +787,7 @@ jobs:
 
           while [ "$elapsed" -lt "$limit" ]; do
             if ! kill -0 "$TUNNEL_PID" 2>/dev/null; then
-              echo "Cloudflare tunnel disconnected"
+              echo "Tunnel disconnected"
               cat "$LOG"
               exit 1
             fi

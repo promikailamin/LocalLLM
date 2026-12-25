@@ -4,10 +4,11 @@ Self-contained llama.cpp + Qwen2.5-7B-Instruct server setup for GitHub Actions:
 
 - **`llama.cpp/`** — prebuilt llama.cpp CPU binaries for Linux x86_64 (build `b13707`, `llama-server` 1.2.0-dev), committed directly.
 - **`tools/cloudflared`** + **`tools/cloudflared.yml`** — prebuilt Cloudflare Tunnel client (`2026.12.2`) and its committed Quick Tunnel config (used by `tunnel_mode: quick`).
-- **`scripts/localtunnel.js`** — LocalTunnel reverse tunnel client (used by the default `tunnel_mode: localtunnel`).
+- **`scripts/localtunnel.js`** — LocalTunnel reverse tunnel client (used by `tunnel_mode: localtunnel`).
+- **21tunnel** — default tunnel mode (`tunnel_mode: 21tunnel`): the workflow downloads the `mytunnel` CLI, mints a short-lived project key for the `localllm` project from the `MYTUNNEL_MASTER_API_KEY` secret, and exposes the server at the stable reserved URL `https://llm-localllm.21tunnel.com`.
 - **`models/`** — lightweight manifest/checksums only (no model blobs in Git).
 - **GitHub Release [`model-qwen2.5-7b-instruct`](https://github.com/promikailamin/LocalLLM/releases/tag/model-qwen2.5-7b-instruct)** — hosts the Qwen2.5-7B-Instruct Q4_K_M model split into 3 assets of ≤1.9 GB, under GitHub's 2 GB release-asset limit.
-- **`.github/workflows/llama.yml`** — manual workflow that downloads the model from the release, verifies SHA-256, reassembles the two GGUF files, starts `llama-server`, starts the selected public tunnel (LocalTunnel by default), and keeps it online.
+- **`.github/workflows/llama.yml`** — manual workflow that downloads the model from the release, verifies SHA-256, reassembles the two GGUF files, starts `llama-server`, starts the selected public tunnel (21tunnel by default), and keeps it online.
 
 ## Repository layout
 
@@ -16,7 +17,7 @@ Self-contained llama.cpp + Qwen2.5-7B-Instruct server setup for GitHub Actions:
 | `llama.cpp/` | Prebuilt llama.cpp binaries (Linux x86_64 CPU build `b13707`) |
 | `tools/cloudflared` | Prebuilt `cloudflared` 2026.12.2 (linux-amd64) |
 | `tools/cloudflared.yml` | Quick Tunnel config (`tunnel_mode: quick`; `http://127.0.0.1:11434`, QUIC) |
-| `scripts/localtunnel.js` | LocalTunnel client (`tunnel_mode: localtunnel`, default) |
+| `scripts/localtunnel.js` | LocalTunnel client (`tunnel_mode: localtunnel`) |
 | `models/SHA256SUMS` | SHA-256 hashes of the 3 release parts and the 2 reconstructed GGUF files |
 | `models/manifest.json` | Machine-readable model/release/part metadata |
 | `models/README.md` | Release details and manual download/reassembly instructions |
@@ -48,17 +49,17 @@ Source model: [Qwen/Qwen2.5-7B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen2.
 2. Choose the model (`qwen2.5-7b-instruct`).
 3. Set `timeout_minutes` (default `330`, max `345`; hosted runners allow at most 6 hours per job).
 4. Optionally adjust `context_size` (default `4096`) and `threads` (default `0` = auto).
-5. Choose `tunnel_mode` (default **`localtunnel`** = free random `loca.lt` URL, no account/domain needed; `quick` = free random `trycloudflare.com` URL; `named` = Cloudflare token-based tunnel, requires a domain in Cloudflare).
+5. Choose `tunnel_mode` (default **`21tunnel`** = stable `https://llm-localllm.21tunnel.com` via the `MYTUNNEL_MASTER_API_KEY` secret; `localtunnel` = free random `loca.lt` URL; `quick` = free random `trycloudflare.com` URL; `named` = Cloudflare token-based tunnel, requires a domain in Cloudflare).
 
 Once the run reaches **Start Public Tunnel**, the job summary contains the public URL, for example:
 
 ```
-LocalTunnel URL: https://random-words.loca.lt
-Public URL: https://random-words.loca.lt
-API Base:   https://random-words.loca.lt/v1
+21tunnel URL: https://llm-localllm.21tunnel.com
+Public URL: https://llm-localllm.21tunnel.com
+API Base:   https://llm-localllm.21tunnel.com/v1
 ```
 
-With `localtunnel` or `quick`, the URL **changes on every run** (a random hostname assigned by the tunnel service). It stays live until `timeout_minutes` elapse or the run is cancelled.
+With `21tunnel`, the URL is the same reserved subdomain on every run. With `localtunnel` or `quick`, the URL **changes on every run** (a random hostname assigned by the tunnel service). It stays live until `timeout_minutes` elapse or the run is cancelled.
 
 ## API examples
 
@@ -96,10 +97,24 @@ curl "$URL/health"
 
 ## Tunnel
 
-The workflow supports three tunnel modes via the `tunnel_mode` input. All expose `http://127.0.0.1:11434` on the runner without any inbound port forwarding (GitHub-hosted runners are behind NAT with no public IP).
+The workflow supports four tunnel modes via the `tunnel_mode` input. All expose `http://127.0.0.1:11434` on the runner without any inbound port forwarding (GitHub-hosted runners are behind NAT with no public IP).
 
-### LocalTunnel (default — free, no account or domain needed)
+### 21tunnel (default — stable reserved URL)
 
+- Uses the repository secret **`MYTUNNEL_MASTER_API_KEY`** (21tunnel master key) to mint a **short-lived, project-scoped key** for the `localllm` project at job start (`mytunnel projects keys mint localllm --ttl 12`). The master key is only passed to that mint step; the tunnel itself runs with the minted project key in a `chmod 600` file under `$RUNNER_TEMP`, which is deleted during cleanup.
+- Downloads the `mytunnel` CLI (linux-x86_64) from `https://login.21tunnel.com/dl/latest`, verifies its SHA-256 against the published `SHA256SUMS`, and starts:
+
+```bash
+mytunnel http 11434 --subdomain llm --token-file "$RUNNER_TEMP/mytunnel-project.key"
+```
+
+- The project-scoped tunnel URL is stable across runs: **`https://llm-localllm.21tunnel.com`**.
+- If the secret is missing or minting fails, the run fails during setup with the key redacted from logs.
+- The master key was shared in chat when setting this up; consider rotating it in the 21tunnel dashboard and updating the secret afterward.
+
+### LocalTunnel (free, no account or domain needed)
+
+- Set `tunnel_mode: localtunnel`.
 - The workflow installs `localtunnel@2.0.2` in `$RUNNER_TEMP` and starts **`scripts/localtunnel.js`**, which uses the official Node API:
 
 ```js
@@ -132,7 +147,7 @@ console.log(`LOCALTUNNEL_URL=${tunnel.url}`);
 ```
 
 - The tunnel token is stored as the encrypted GitHub Actions secret **`CLOUDFLARE_TUNNEL_TOKEN`** (tunnel `4061d4b3-dbe6-4a74-82d2-f3fdf654f554`); it is never committed to Git.
-- A tunnel token only connects the connector. Routing a public hostname to it requires a **Public Hostname** configured on the named tunnel in Cloudflare, and that requires a domain added to your Cloudflare account. Without a domain, use `localtunnel` or `quick`.
+- A tunnel token only connects the connector. Routing a public hostname to it requires a **Public Hostname** configured on the named tunnel in Cloudflare, and that requires a domain added to your Cloudflare account. Without a domain, use `21tunnel` or `localtunnel`/`quick`.
 - If you do have a domain: **Zero Trust → Networks → Tunnels → tunnel `4061d4b3-dbe6-4a74-82d2-f3fdf654f554` → Public Hostname → service `HTTP` → `127.0.0.1:11434`**, then set the repository variable `TUNNEL_PUBLIC_URL` or pass `public_url` when running the workflow.
 
 For local Cloudflare testing without the workflow:
@@ -144,6 +159,6 @@ For local Cloudflare testing without the workflow:
 ## Notes
 
 - Checkout is now fast (~100 MB repo); the workflow downloads the 4.7 GB model from the GitHub Release on each run and verifies every part and output file with SHA-256.
-- The default LocalTunnel mode needs no credentials; Cloudflare Quick Tunnel needs none either. The optional named-tunnel token is stored only as the encrypted Actions secret `CLOUDFLARE_TUNNEL_TOKEN`; rotate the token in Cloudflare and update the secret if it is ever exposed.
+- The default 21tunnel mode uses the encrypted Actions secret `MYTUNNEL_MASTER_API_KEY` only to mint a per-run 12-hour project key; no secret value is written to Git or logs. LocalTunnel and Cloudflare Quick Tunnel need no credentials. The optional named-tunnel token is stored only as the encrypted Actions secret `CLOUDFLARE_TUNNEL_TOKEN`; rotate the token in Cloudflare and update the secret if it is ever exposed.
 - The workflow uses GitHub-hosted `ubuntu-latest` runners (CPU only, no GPU). Expect a few tokens per second; generation is slow compared with GPU hosting.
 - The model parts were removed from the Git repository and its history; only the manifest/checksums remain in `models/`.
