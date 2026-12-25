@@ -4,12 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       model:
-        description: "Model to serve (Qwen2.5-7B-Instruct, Q4_K_M GGUF from GitHub Release)"
+        description: "Model to serve (Qwen2.5-7B-Instruct or Qwen2.5-3B-Instruct, Q4_K_M GGUF from GitHub Release)"
         required: true
         default: qwen2.5-7b-instruct
         type: choice
         options:
           - qwen2.5-7b-instruct
+          - qwen2.5-3b-instruct
       timeout_minutes:
         description: "Minutes to keep llama-server and the tunnel online (1-345)"
         required: true
@@ -115,6 +116,14 @@ jobs:
               PARTS="qwen2.5-7b-instruct-q4_k_m.gguf.part-001"
               PARTS="$PARTS,qwen2.5-7b-instruct-q4_k_m.gguf.part-002"
               PARTS="$PARTS,qwen2.5-7b-instruct-q4_k_m.gguf.part-003"
+              ;;
+            qwen2.5-3b-instruct)
+              RELEASE_TAG="model-qwen2.5-3b-instruct"
+              MAIN_FILE="qwen2.5-3b-instruct-q4_k_m-00001-of-00002.gguf"
+              SECOND_FILE="qwen2.5-3b-instruct-q4_k_m-00002-of-00002.gguf"
+              FIRST_FILE_SIZE="1277299200"
+              PARTS="qwen2.5-3b-instruct-q4_k_m-00001-of-00002.gguf"
+              PARTS="$PARTS,qwen2.5-3b-instruct-q4_k_m-00002-of-00002.gguf"
               ;;
             *)
               echo "Unsupported model: $MODEL_INPUT" >&2
@@ -365,6 +374,8 @@ jobs:
       - name: Import Ollama model
         if: inputs.server == 'ollama'
         shell: bash
+        env:
+          MODEL: ${{ steps.resolve.outputs.model }}
         run: |
           set -euo pipefail
 
@@ -422,8 +433,13 @@ jobs:
             exit 1
           fi
 
+          if [ -z "${MODEL:-}" ]; then
+            echo "MODEL not set" >&2
+            exit 1
+          fi
+
           shopt -s nullglob
-          FILES=("$MODEL_DIR"/qwen2.5-7b-instruct-q4_k_m-*.gguf)
+          FILES=("$MODEL_DIR"/"$MODEL"-q4_k_m-*.gguf)
           if [ ${#FILES[@]} -eq 0 ]; then
             echo "No GGUF files found in $MODEL_DIR" >&2
             exit 1
@@ -431,11 +447,11 @@ jobs:
 
           MODFILE="$MODEL_DIR/Modelfile"
           {
-            echo "FROM $MODEL_DIR/qwen2.5-7b-instruct-q4_k_m-*.gguf"
+            echo "FROM $MODEL_DIR/$MODEL-q4_k_m-*.gguf"
           } > "$MODFILE"
 
           echo "Importing Ollama model from: ${FILES[*]}"
-          ollama create qwen2.5-7b-instruct -f "$MODFILE"
+          ollama create "$MODEL" -f "$MODFILE"
 
           echo "Model files in $MODEL_DIR:"
           ls -lh "$MODEL_DIR"
@@ -568,6 +584,7 @@ jobs:
         shell: bash
         env:
           MODEL: ${{ steps.resolve.outputs.model }}
+          RELEASE_TAG: ${{ steps.resolve.outputs.release_tag }}
           TIMEOUT: ${{ inputs.timeout_minutes }}
           TUNNEL_MODE: ${{ inputs.tunnel_mode }}
           SERVER_ENGINE: ${{ inputs.server || 'llama.cpp' }}
@@ -890,7 +907,7 @@ jobs:
             echo "|---|---|"
             echo "| Model | \`$MODEL\` |"
             echo "| Engine | \`$ENGINE_DESC\` |"
-            echo "| Model source | GitHub Release \`model-qwen2.5-7b-instruct\` (3 parts, SHA-256 verified) |"
+            echo "| Model source | GitHub Release \`$RELEASE_TAG\` (GGUF parts, SHA-256 verified) |"
             if [ "$TUNNEL_MODE" = "21tunnel" ]; then
               echo "| Tunnel | 21tunnel (\`https://orbit.21tunnel.com\`, stable reserved subdomain) |"
             elif [ "$TUNNEL_MODE" = "localtunnel" ]; then
