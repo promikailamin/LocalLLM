@@ -3,10 +3,11 @@
 Self-contained llama.cpp + Qwen2.5-7B-Instruct server setup for GitHub Actions:
 
 - **`llama.cpp/`** — prebuilt llama.cpp CPU binaries for Linux x86_64 (build `b13707`, `llama-server` 1.2.0-dev), committed directly.
-- **`tools/cloudflared`** + **`tools/cloudflared.yml`** — prebuilt Cloudflare Tunnel client (`2026.12.2`) and its committed Quick Tunnel config.
+- **`tools/cloudflared`** + **`tools/cloudflared.yml`** — prebuilt Cloudflare Tunnel client (`2026.12.2`) and its committed Quick Tunnel config (used by `tunnel_mode: quick`).
+- **`scripts/localtunnel.js`** — LocalTunnel reverse tunnel client (used by the default `tunnel_mode: localtunnel`).
 - **`models/`** — lightweight manifest/checksums only (no model blobs in Git).
 - **GitHub Release [`model-qwen2.5-7b-instruct`](https://github.com/promikailamin/LocalLLM/releases/tag/model-qwen2.5-7b-instruct)** — hosts the Qwen2.5-7B-Instruct Q4_K_M model split into 3 assets of ≤1.9 GB, under GitHub's 2 GB release-asset limit.
-- **`.github/workflows/llama.yml`** — manual workflow that downloads the model from the release, verifies SHA-256, reassembles the two GGUF files, starts `llama-server`, starts the Cloudflare Quick Tunnel, and keeps it online.
+- **`.github/workflows/llama.yml`** — manual workflow that downloads the model from the release, verifies SHA-256, reassembles the two GGUF files, starts `llama-server`, starts the selected public tunnel (LocalTunnel by default), and keeps it online.
 
 ## Repository layout
 
@@ -14,7 +15,8 @@ Self-contained llama.cpp + Qwen2.5-7B-Instruct server setup for GitHub Actions:
 |---|---|
 | `llama.cpp/` | Prebuilt llama.cpp binaries (Linux x86_64 CPU build `b13707`) |
 | `tools/cloudflared` | Prebuilt `cloudflared` 2026.12.2 (linux-amd64) |
-| `tools/cloudflared.yml` | Quick Tunnel config (default workflow mode; `http://127.0.0.1:11434`, QUIC) |
+| `tools/cloudflared.yml` | Quick Tunnel config (`tunnel_mode: quick`; `http://127.0.0.1:11434`, QUIC) |
+| `scripts/localtunnel.js` | LocalTunnel client (`tunnel_mode: localtunnel`, default) |
 | `models/SHA256SUMS` | SHA-256 hashes of the 3 release parts and the 2 reconstructed GGUF files |
 | `models/manifest.json` | Machine-readable model/release/part metadata |
 | `models/README.md` | Release details and manual download/reassembly instructions |
@@ -46,17 +48,17 @@ Source model: [Qwen/Qwen2.5-7B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen2.
 2. Choose the model (`qwen2.5-7b-instruct`).
 3. Set `timeout_minutes` (default `330`, max `345`; hosted runners allow at most 6 hours per job).
 4. Optionally adjust `context_size` (default `4096`) and `threads` (default `0` = auto).
-5. Choose `tunnel_mode` (default **`quick`** = free random `trycloudflare.com` URL, no domain needed; `named` = token-based tunnel, requires a domain in Cloudflare).
+5. Choose `tunnel_mode` (default **`localtunnel`** = free random `loca.lt` URL, no account/domain needed; `quick` = free random `trycloudflare.com` URL; `named` = Cloudflare token-based tunnel, requires a domain in Cloudflare).
 
-Once the run reaches **Start Cloudflare Tunnel**, the job summary contains the public URL, for example:
+Once the run reaches **Start Public Tunnel**, the job summary contains the public URL, for example:
 
 ```
-Cloudflare Quick Tunnel URL: https://random-words.trycloudflare.com
-Public URL: https://random-words.trycloudflare.com
-API Base:   https://random-words.trycloudflare.com/v1
+LocalTunnel URL: https://random-words.loca.lt
+Public URL: https://random-words.loca.lt
+API Base:   https://random-words.loca.lt/v1
 ```
 
-With `tunnel_mode: quick`, the URL **changes on every run** (it is a random Cloudflare-assigned hostname, possibly with a regional subdomain like `.z1.trycloudflare.com`). It stays live until `timeout_minutes` elapse or the run is cancelled.
+With `localtunnel` or `quick`, the URL **changes on every run** (a random hostname assigned by the tunnel service). It stays live until `timeout_minutes` elapse or the run is cancelled.
 
 ## API examples
 
@@ -94,19 +96,32 @@ curl "$URL/health"
 
 ## Tunnel
 
-The workflow supports two Cloudflare tunnel modes via the `tunnel_mode` input.
+The workflow supports three tunnel modes via the `tunnel_mode` input. All expose `http://127.0.0.1:11434` on the runner without any inbound port forwarding (GitHub-hosted runners are behind NAT with no public IP).
 
-### Quick Tunnel (default — free, no domain or account needed)
+### LocalTunnel (default — free, no account or domain needed)
 
-- Needs no Cloudflare account, domain, or token.
-- Cloudflare assigns a random `https://*.trycloudflare.com` URL on each start (possibly with a regional subdomain such as `.z1.trycloudflare.com`).
+- The workflow installs `localtunnel@2.0.2` in `$RUNNER_TEMP` and starts **`scripts/localtunnel.js`**, which uses the official Node API:
+
+```js
+const tunnel = await localtunnel({ port: 11434, local_host: "127.0.0.1" });
+console.log(`LOCALTUNNEL_URL=${tunnel.url}`);
+```
+
+- LocalTunnel assigns a random `https://*.loca.lt` URL (its current public URL format; older docs show `*.localtunnel.me`) that changes on every run.
+- No tunnel binary is committed for localtunnel; it is installed from npm at job startup.
+- The URL is printed in the run log and job summary and stays live until `timeout_minutes` elapse or the run is cancelled.
+
+### Cloudflare Quick Tunnel (free, no account or domain needed)
+
+- Set `tunnel_mode: quick`.
+- Needs no Cloudflare account, domain, or token. Cloudflare assigns a random `https://*.trycloudflare.com` URL on each start (possibly with a regional subdomain such as `.z1.trycloudflare.com`).
 - The workflow starts it with the committed binary and config:
 
 ```bash
 ./tools/cloudflared tunnel --config tools/cloudflared.yml
 ```
 
-- The URL is printed in the run log and job summary, and stays live until `timeout_minutes` elapse or the run is cancelled. A stable hostname is not possible with a Quick Tunnel.
+- A stable hostname is not possible with a Quick Tunnel.
 
 ### Named tunnel (optional — requires a domain in your Cloudflare account)
 
@@ -117,10 +132,10 @@ The workflow supports two Cloudflare tunnel modes via the `tunnel_mode` input.
 ```
 
 - The tunnel token is stored as the encrypted GitHub Actions secret **`CLOUDFLARE_TUNNEL_TOKEN`** (tunnel `4061d4b3-dbe6-4a74-82d2-f3fdf654f554`); it is never committed to Git.
-- A tunnel token only connects the connector. Routing a public hostname to it requires a **Public Hostname** configured on the named tunnel in Cloudflare, and that requires a domain added to your Cloudflare account. Without a domain, use the default Quick Tunnel.
+- A tunnel token only connects the connector. Routing a public hostname to it requires a **Public Hostname** configured on the named tunnel in Cloudflare, and that requires a domain added to your Cloudflare account. Without a domain, use `localtunnel` or `quick`.
 - If you do have a domain: **Zero Trust → Networks → Tunnels → tunnel `4061d4b3-dbe6-4a74-82d2-f3fdf654f554` → Public Hostname → service `HTTP` → `127.0.0.1:11434`**, then set the repository variable `TUNNEL_PUBLIC_URL` or pass `public_url` when running the workflow.
 
-For local testing without the workflow:
+For local Cloudflare testing without the workflow:
 
 ```bash
 ./tools/cloudflared tunnel --config tools/cloudflared.yml
@@ -129,6 +144,6 @@ For local testing without the workflow:
 ## Notes
 
 - Checkout is now fast (~100 MB repo); the workflow downloads the 4.7 GB model from the GitHub Release on each run and verifies every part and output file with SHA-256.
-- The default Quick Tunnel needs no credentials. The optional named-tunnel token is stored only as the encrypted Actions secret `CLOUDFLARE_TUNNEL_TOKEN`; rotate the token in Cloudflare and update the secret if it is ever exposed.
+- The default LocalTunnel mode needs no credentials; Cloudflare Quick Tunnel needs none either. The optional named-tunnel token is stored only as the encrypted Actions secret `CLOUDFLARE_TUNNEL_TOKEN`; rotate the token in Cloudflare and update the secret if it is ever exposed.
 - The workflow uses GitHub-hosted `ubuntu-latest` runners (CPU only, no GPU). Expect a few tokens per second; generation is slow compared with GPU hosting.
 - The model parts were removed from the Git repository and its history; only the manifest/checksums remain in `models/`.

@@ -31,11 +31,12 @@ on:
         default: ""
         type: string
       tunnel_mode:
-        description: "Tunnel mode: 'quick' = free random https://*.trycloudflare.com URL (no domain needed); 'named' = uses CLOUDFLARE_TUNNEL_TOKEN secret + public_url/TUNNEL_PUBLIC_URL"
+        description: "Tunnel mode: 'localtunnel' = free random https://*.loca.lt URL (no account/domain needed); 'quick' = free random https://*.trycloudflare.com URL; 'named' = Cloudflare named tunnel via CLOUDFLARE_TUNNEL_TOKEN secret + public_url/TUNNEL_PUBLIC_URL"
         required: false
-        default: quick
+        default: localtunnel
         type: choice
         options:
+          - localtunnel
           - quick
           - named
 
@@ -136,6 +137,28 @@ jobs:
           fi
 
           jq --version
+
+      - name: Install localtunnel
+        if: inputs.tunnel_mode == 'localtunnel'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          LT_DIR="$RUNNER_TEMP/localtunnel"
+          mkdir -p "$LT_DIR"
+
+          echo "Node: $(node --version), npm: $(npm --version)"
+          echo "Installing localtunnel@2.0.2 ..."
+
+          (
+            cd "$LT_DIR"
+            npm init -y >/dev/null 2>&1
+            npm install --no-audit --no-fund --omit=dev localtunnel@2.0.2
+          )
+
+          echo "LT_NODE_PATH=$LT_DIR/node_modules" >> "$GITHUB_ENV"
+
+          NODE_PATH="$LT_DIR/node_modules" node -e 'console.log("localtunnel version:", require("localtunnel/package.json").version)'
 
       - name: Download model from GitHub Release
         shell: bash
@@ -302,7 +325,7 @@ jobs:
       # Start tunnel and keep alive
       # ---------------------------------
 
-      - name: Start Cloudflare Tunnel
+      - name: Start Public Tunnel
         shell: bash
         env:
           MODEL: ${{ steps.resolve.outputs.model }}
@@ -353,7 +376,50 @@ jobs:
 
           URL=""
 
-          if [ "$TUNNEL_MODE" = "quick" ]; then
+          if [ "$TUNNEL_MODE" = "localtunnel" ]; then
+            # Free LocalTunnel reverse tunnel: no account or domain needed.
+            # The hostname is assigned randomly and changes on every run.
+
+            echo ""
+            echo "Starting localtunnel..."
+
+            NODE_PATH="${LT_NODE_PATH:-}" node \
+              "$GITHUB_WORKSPACE/scripts/localtunnel.js" \
+              11434 \
+              127.0.0.1 \
+              > "$LOG" 2>&1 &
+
+            TUNNEL_PID=$!
+
+            for i in $(seq 1 90); do
+              URL=$(
+                grep -Eo '^LOCALTUNNEL_URL=https://[^[:space:]]+' "$LOG" |
+                  head -1 |
+                  cut -d= -f2- || true
+              )
+
+              if [ -n "$URL" ]; then
+                break
+              fi
+
+              if ! kill -0 "$TUNNEL_PID" 2>/dev/null; then
+                cat "$LOG"
+                echo "localtunnel failed"
+                exit 1
+              fi
+
+              sleep 2
+            done
+
+            if [ -z "$URL" ]; then
+              cat "$LOG"
+              echo "Could not obtain localtunnel URL"
+              exit 1
+            fi
+
+            echo ""
+            echo "LocalTunnel URL: $URL"
+          elif [ "$TUNNEL_MODE" = "quick" ]; then
             # Free Quick Tunnel: no domain, account, or token needed.
             # Cloudflare assigns a random https://*.trycloudflare.com URL.
 
@@ -530,7 +596,9 @@ jobs:
             echo "| Model | \`$MODEL\` |"
             echo "| Engine | llama.cpp (prebuilt) |"
             echo "| Model source | GitHub Release \`model-qwen2.5-7b-instruct\` (3 parts, SHA-256 verified) |"
-            if [ "$TUNNEL_MODE" = "quick" ]; then
+            if [ "$TUNNEL_MODE" = "localtunnel" ]; then
+              echo "| Tunnel | LocalTunnel reverse tunnel (\`scripts/localtunnel.js\`, free random loca.lt URL) |"
+            elif [ "$TUNNEL_MODE" = "quick" ]; then
               echo "| Tunnel | Cloudflare Quick Tunnel (\`tools/cloudflared.yml\`, free random trycloudflare.com URL) |"
             else
               echo "| Tunnel | Cloudflare named tunnel (\`CLOUDFLARE_TUNNEL_TOKEN\` secret) |"
