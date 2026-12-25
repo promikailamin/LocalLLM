@@ -1,0 +1,510 @@
+name: Llama.cpp Server
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "Model to serve (Qwen2.5-7B-Instruct, Q4_K_M GGUF from models/)"
+        required: true
+        default: qwen2.5-7b-instruct
+        type: choice
+        options:
+          - qwen2.5-7b-instruct
+      timeout_minutes:
+        description: "Minutes to keep llama-server and the tunnel online (1-345)"
+        required: true
+        default: 330
+        type: number
+      context_size:
+        description: "llama-server context size (-c)"
+        required: false
+        default: 4096
+        type: number
+      threads:
+        description: "CPU threads for llama-server (0 = auto / nproc)"
+        required: false
+        default: 0
+        type: number
+
+permissions:
+  contents: read
+
+concurrency:
+  group: llama-server
+  cancel-in-progress: false
+
+jobs:
+  serve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout repository (llama.cpp binaries and tools)
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Verify llama.cpp binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          chmod +x "$GITHUB_WORKSPACE"/llama.cpp/llama-* \
+                   "$GITHUB_WORKSPACE"/llama.cpp/ggml-rpc-server \
+                   "$GITHUB_WORKSPACE"/llama.cpp/llama 2>/dev/null || true
+
+          echo "llama-server binary:"
+          ls -lh "$GITHUB_WORKSPACE/llama.cpp/llama-server"
+
+          echo "llama-server version:"
+          "$GITHUB_WORKSPACE/llama.cpp/llama-server" --version
+
+          echo "Build info:"
+          cat "$GITHUB_WORKSPACE/llama.cpp/BUILD_INFO.txt"
+
+      - name: Verify Cloudflare Tunnel binary
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          chmod +x "$GITHUB_WORKSPACE/tools/cloudflared"
+
+          echo "cloudflared binary:"
+          ls -lh "$GITHUB_WORKSPACE/tools/cloudflared"
+
+          echo "cloudflared version:"
+          "$GITHUB_WORKSPACE/tools/cloudflared" --version
+
+      - name: Resolve model
+        id: resolve
+        shell: bash
+        env:
+          MODEL_INPUT: ${{ inputs.model }}
+        run: |
+          set -euo pipefail
+
+          case "$MODEL_INPUT" in
+            qwen2.5-7b-instruct)
+              RELEASE_TAG="model-qwen2.5-7b-instruct"
+              MAIN_FILE="qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf"
+              SECOND_FILE="qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf"
+              FIRST_FILE_SIZE="3993201344"
+              PARTS="qwen2.5-7b-instruct-q4_k_m.gguf.part-001"
+              PARTS="$PARTS,qwen2.5-7b-instruct-q4_k_m.gguf.part-002"
+              PARTS="$PARTS,qwen2.5-7b-instruct-q4_k_m.gguf.part-003"
+              ;;
+            *)
+              echo "Unsupported model: $MODEL_INPUT" >&2
+              exit 1
+              ;;
+          esac
+
+          {
+            echo "model=$MODEL_INPUT"
+            echo "release_tag=$RELEASE_TAG"
+            echo "main_file=$MAIN_FILE"
+            echo "second_file=$SECOND_FILE"
+            echo "first_file_size=$FIRST_FILE_SIZE"
+            echo "parts=$PARTS"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Model: $MODEL_INPUT"
+          echo "Release tag: $RELEASE_TAG"
+          echo "Parts: $PARTS"
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if ! command -v jq >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends jq
+          fi
+
+          jq --version
+
+      - name: Download model from GitHub Release
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.resolve.outputs.release_tag }}
+          MODEL_PARTS: ${{ steps.resolve.outputs.parts }}
+          MAIN_FILE: ${{ steps.resolve.outputs.main_file }}
+          SECOND_FILE: ${{ steps.resolve.outputs.second_file }}
+          FIRST_FILE_SIZE: ${{ steps.resolve.outputs.first_file_size }}
+        run: |
+          set -euo pipefail
+
+          PART_DIR="$RUNNER_TEMP/model-parts"
+          MODEL_DIR="$RUNNER_TEMP/models"
+          mkdir -p "$PART_DIR" "$MODEL_DIR"
+
+          IFS=',' read -ra PARTS <<< "$MODEL_PARTS"
+          BASE_URL="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG"
+
+          echo "Downloading model parts from release $RELEASE_TAG ..."
+
+          PIDS=()
+          for part in "${PARTS[@]}"; do
+            echo "  -> $part"
+            curl -fL \
+              --retry 5 \
+              --retry-delay 5 \
+              --retry-all-errors \
+              -C - \
+              -o "$PART_DIR/$part" \
+              "$BASE_URL/$part" &
+            PIDS+=("$!")
+          done
+
+          FAILED=0
+          for pid in "${PIDS[@]}"; do
+            wait "$pid" || FAILED=1
+          done
+
+          if [ "$FAILED" != "0" ]; then
+            echo "One or more model part downloads failed" >&2
+            exit 1
+          fi
+
+          echo ""
+          echo "Verifying downloaded parts..."
+
+          STREAM="$PART_DIR/combined.gguf"
+          : > "$STREAM"
+
+          for part in "${PARTS[@]}"; do
+            EXPECTED="$(awk -v f="$part" '$2 == f { print $1 }' "$GITHUB_WORKSPACE/models/SHA256SUMS")"
+            ACTUAL="$(sha256sum "$PART_DIR/$part" | awk '{ print $1 }')"
+
+            if [ -z "$EXPECTED" ] || [ "$ACTUAL" != "$EXPECTED" ]; then
+              echo "SHA256 mismatch for $part (expected: ${EXPECTED:-missing}, actual: $ACTUAL)" >&2
+              exit 1
+            fi
+
+            echo "$part OK: $(stat -c%s "$PART_DIR/$part") bytes, sha256 $ACTUAL"
+            cat "$PART_DIR/$part" >> "$STREAM"
+          done
+
+          echo ""
+          echo "Reassembling official split GGUF files..."
+
+          head -c "$FIRST_FILE_SIZE" "$STREAM" > "$MODEL_DIR/$MAIN_FILE"
+          tail -c +$((FIRST_FILE_SIZE + 1)) "$STREAM" > "$MODEL_DIR/$SECOND_FILE"
+
+          rm -f "$STREAM" "${PARTS[@]/#/$PART_DIR/}"
+
+          for f in "$MAIN_FILE" "$SECOND_FILE"; do
+            EXPECTED="$(awk -v f="$f" '$2 == f { print $1 }' "$GITHUB_WORKSPACE/models/SHA256SUMS")"
+            ACTUAL="$(sha256sum "$MODEL_DIR/$f" | awk '{ print $1 }')"
+
+            if [ -z "$EXPECTED" ] || [ "$ACTUAL" != "$EXPECTED" ]; then
+              echo "SHA256 mismatch for $f (expected: ${EXPECTED:-missing}, actual: $ACTUAL)" >&2
+              exit 1
+            fi
+
+            echo "$f OK: $(stat -c%s "$MODEL_DIR/$f") bytes, sha256 $ACTUAL"
+          done
+
+          echo "MODEL_DIR=$MODEL_DIR" >> "$GITHUB_ENV"
+
+          echo ""
+          echo "Model files ready:"
+          ls -lh "$MODEL_DIR"
+
+      - name: Start llama-server
+        shell: bash
+        env:
+          MODEL: ${{ steps.resolve.outputs.model }}
+          MAIN_FILE: ${{ steps.resolve.outputs.main_file }}
+          CONTEXT_SIZE: ${{ inputs.context_size || 4096 }}
+          THREADS: ${{ inputs.threads || 0 }}
+        run: |
+          set -euo pipefail
+
+          MODEL_PATH="$MODEL_DIR/$MAIN_FILE"
+          LOG="$RUNNER_TEMP/llama-server.log"
+          PID_FILE="$RUNNER_TEMP/llama-server.pid"
+          LOCAL_URL="http://127.0.0.1:11434"
+
+          if [ "$THREADS" -le 0 ]; then
+            THREADS="$(nproc)"
+          fi
+
+          echo "Starting llama-server..."
+          echo "Model: $MODEL_PATH"
+          echo "Alias: $MODEL"
+          echo "Context size: $CONTEXT_SIZE"
+          echo "Threads: $THREADS"
+
+          nohup "$GITHUB_WORKSPACE/llama.cpp/llama-server" \
+            --model "$MODEL_PATH" \
+            --alias "$MODEL" \
+            --host 127.0.0.1 \
+            --port 11434 \
+            --ctx-size "$CONTEXT_SIZE" \
+            --threads "$THREADS" \
+            --threads-http 2 \
+            --parallel 1 \
+            --jinja \
+            > "$LOG" 2>&1 &
+
+          SERVER_PID=$!
+          echo "$SERVER_PID" > "$PID_FILE"
+          echo "llama-server PID: $SERVER_PID"
+
+          echo "Waiting for llama-server to become ready..."
+
+          READY=0
+          for i in $(seq 1 180); do
+            if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+              echo "llama-server exited during startup"
+              cat "$LOG"
+              exit 1
+            fi
+
+            if curl -fsS --max-time 5 "$LOCAL_URL/health" >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+
+            sleep 2
+          done
+
+          if [ "$READY" != "1" ]; then
+            echo "llama-server did not become ready in time"
+            tail -n 200 "$LOG" || true
+            exit 1
+          fi
+
+          echo ""
+          echo "llama-server is ready!"
+          curl -fsS "$LOCAL_URL/v1/models" | jq .
+
+          echo ""
+          echo "llama-server log tail:"
+          tail -n 30 "$LOG" || true
+
+      # ---------------------------------
+      # Start tunnel and keep alive
+      # ---------------------------------
+
+      - name: Start Cloudflare Quick Tunnel
+        shell: bash
+        env:
+          MODEL: ${{ steps.resolve.outputs.model }}
+          TIMEOUT: ${{ inputs.timeout_minutes }}
+        run: |
+          set -euo pipefail
+
+          LOG="$RUNNER_TEMP/cloudflared.log"
+          SERVER_LOG="$RUNNER_TEMP/llama-server.log"
+          PID_FILE="$RUNNER_TEMP/llama-server.pid"
+          LOCAL_URL="http://127.0.0.1:11434"
+          CLOUDFLARED="$GITHUB_WORKSPACE/tools/cloudflared"
+
+          if ! [[ "$TIMEOUT" =~ ^[0-9]+$ ]] || [ "$TIMEOUT" -lt 1 ] || [ "$TIMEOUT" -gt 345 ]; then
+            echo "timeout_minutes must be an integer between 1 and 345" >&2
+            exit 1
+          fi
+
+          SERVER_PID="$(cat "$PID_FILE")"
+
+          # Verify llama-server before exposing it.
+          echo "Checking llama-server..."
+
+          curl -fsS \
+            "$LOCAL_URL/v1/models" \
+            -o "$RUNNER_TEMP/local-models.json"
+
+          cat "$RUNNER_TEMP/local-models.json" | jq .
+
+          # Start Cloudflare Quick Tunnel using the committed binary.
+
+          echo ""
+          echo "Starting Cloudflare Quick Tunnel..."
+
+          "$CLOUDFLARED" tunnel \
+            --config "$GITHUB_WORKSPACE/tools/cloudflared.yml" \
+            > "$LOG" 2>&1 &
+
+          TUNNEL_PID=$!
+
+          cleanup() {
+            echo "Stopping Cloudflare tunnel..."
+
+            kill "$TUNNEL_PID" 2>/dev/null || true
+            wait "$TUNNEL_PID" 2>/dev/null || true
+
+            echo "Stopping llama-server..."
+
+            kill "$SERVER_PID" 2>/dev/null || true
+          }
+
+          trap cleanup EXIT INT TERM
+
+          # Wait for public URL.
+
+          URL=""
+
+          for i in $(seq 1 90); do
+            URL=$(
+              grep -Eo \
+                'https://[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*\.trycloudflare\.com' \
+                "$LOG" |
+                head -1 || true
+            )
+
+            if [ -n "$URL" ]; then
+              break
+            fi
+
+            if ! kill -0 "$TUNNEL_PID" 2>/dev/null; then
+              cat "$LOG"
+              echo "Cloudflare tunnel failed"
+              exit 1
+            fi
+
+            sleep 2
+          done
+
+          if [ -z "$URL" ]; then
+            cat "$LOG"
+            echo "Could not obtain Cloudflare URL"
+            exit 1
+          fi
+
+          echo ""
+          echo "Cloudflare URL: $URL"
+
+          # Wait for public API readiness.
+          #
+          # The tunnel URL may become available before
+          # its public routing is completely ready.
+
+          echo ""
+          echo "Testing public llama.cpp API..."
+
+          PUBLIC_STATUS="000"
+
+          for i in $(seq 1 60); do
+            PUBLIC_STATUS=$(
+              curl -sS \
+                --max-time 15 \
+                -o "$RUNNER_TEMP/public-models.json" \
+                -w "%{http_code}" \
+                "$URL/v1/models" || true
+            )
+
+            if [ "$PUBLIC_STATUS" = "200" ]; then
+              break
+            fi
+
+            echo "Public API status: $PUBLIC_STATUS"
+            sleep 3
+          done
+
+          if [ "$PUBLIC_STATUS" != "200" ]; then
+            echo ""
+            echo "Public API verification failed"
+            echo "HTTP status: $PUBLIC_STATUS"
+
+            echo ""
+            echo "===== LOCAL API ====="
+
+            curl -i --max-time 15 \
+              "$LOCAL_URL/v1/models" || true
+
+            echo ""
+            echo "===== PUBLIC API ====="
+
+            curl -i --max-time 30 \
+              "$URL/v1/models" || true
+
+            echo ""
+            echo "===== CLOUDFLARED LOG ====="
+
+            cat "$LOG"
+
+            echo ""
+            echo "===== LLAMA-SERVER LOG ====="
+
+            tail -n 100 "$SERVER_LOG" || true
+
+            exit 1
+          fi
+
+          echo ""
+          echo "Public API is working!"
+
+          cat "$RUNNER_TEMP/public-models.json" | jq .
+
+          # Publish connection details.
+
+          {
+            echo "## llama.cpp Model Server"
+            echo ""
+            echo "| Property | Value |"
+            echo "|---|---|"
+            echo "| Model | \`$MODEL\` |"
+            echo "| Engine | llama.cpp (prebuilt) |"
+            echo "| Model source | GitHub Release \`model-qwen2.5-7b-instruct\` (3 parts, SHA-256 verified) |"
+            echo "| Tunnel | \`tools/cloudflared\` (committed binary) |"
+            echo "| Status | Online |"
+            echo "| Public URL | $URL |"
+            echo "| API Base | \`$URL/v1\` |"
+            echo "| Models | \`$URL/v1/models\` |"
+            echo "| Chat Completions | \`$URL/v1/chat/completions\` |"
+            echo "| Completions | \`$URL/v1/completions\` |"
+            echo "| Health | \`$URL/health\` |"
+            echo "| Timeout | $TIMEOUT minutes |"
+            echo ""
+            echo "### Chat Completions API"
+            echo ""
+            echo '```bash'
+            echo "curl $URL/v1/chat/completions \\"
+            echo "  -H 'Content-Type: application/json' \\"
+            echo "  -d '{\"model\":\"$MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Hello\"}],\"stream\":false}'"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo ""
+          echo "=========================================="
+          echo "          LLAMA.CPP SERVER ONLINE"
+          echo "=========================================="
+          echo "Model: $MODEL"
+          echo "URL: $URL"
+          echo "API: $URL/v1"
+          echo "Chat: $URL/v1/chat/completions"
+          echo "HTTP Status: $PUBLIC_STATUS"
+          echo "Timeout: $TIMEOUT minutes"
+          echo "=========================================="
+
+          # Keep tunnel and llama-server alive.
+
+          elapsed=0
+          limit=$((TIMEOUT * 60))
+
+          echo ""
+          echo "Keeping services online..."
+
+          while [ "$elapsed" -lt "$limit" ]; do
+            if ! kill -0 "$TUNNEL_PID" 2>/dev/null; then
+              echo "Cloudflare tunnel disconnected"
+              cat "$LOG"
+              exit 1
+            fi
+
+            if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+              echo "llama-server stopped"
+              tail -n 100 "$SERVER_LOG" || true
+              exit 1
+            fi
+
+            sleep 10
+
+            elapsed=$((elapsed + 10))
+          done
+
+          echo ""
+          echo "Server lifetime completed"

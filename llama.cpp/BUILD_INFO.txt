@@ -1,0 +1,14 @@
+Prebuilt llama.cpp binaries
+===========================
+
+Build:      b13707
+Version:    1.2.0-dev (build 13707, commit 6db905fd7)
+Target:     Linux x86_64 (CPU, Ubuntu build, GNU 11.4.0)
+Source:     https://github.com/ggml-org/llama.cpp/releases/tag/b13707
+Asset:      llama-b13707-bin-ubuntu-x64.tar.gz
+License:    MIT (see LICENSE in this directory)
+
+Main entry point used by .github/workflows/llama.yml:
+  ./llama.cpp/llama-server
+
+To refresh these binaries, run scripts/fetch-llama-binaries.sh with a build tag.

@@ -1,0 +1,11 @@
+# Cloudflare Quick Tunnel configuration for LocalLLM.
+#
+# Used by .github/workflows/llama.yml and can be used locally:
+#   ./tools/cloudflared tunnel --config tools/cloudflared.yml
+#
+# Quick Tunnels are ephemeral: each start creates a new random
+# https://*.trycloudflare.com URL and needs no account or credentials.
+
+url: http://127.0.0.1:11434
+no-autoupdate: true
+protocol: quic

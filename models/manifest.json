@@ -1,0 +1,43 @@
+{
+  "model": "qwen2.5-7b-instruct",
+  "quantization": "Q4_K_M",
+  "source": "https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF",
+  "license": "Apache-2.0",
+  "total_bytes": 4683073632,
+  "release_tag": "model-qwen2.5-7b-instruct",
+  "release_url": "https://github.com/promikailamin/LocalLLM/releases/tag/model-qwen2.5-7b-instruct",
+  "stream_order": [
+    "qwen2.5-7b-instruct-q4_k_m.gguf.part-001",
+    "qwen2.5-7b-instruct-q4_k_m.gguf.part-002",
+    "qwen2.5-7b-instruct-q4_k_m.gguf.part-003"
+  ],
+  "parts": [
+    {
+      "name": "qwen2.5-7b-instruct-q4_k_m.gguf.part-001",
+      "size": 1900000000,
+      "sha256": "671553b935501332e8fafbacfd4f39c0c0e206452a1acb9120a80e0a6ff24316"
+    },
+    {
+      "name": "qwen2.5-7b-instruct-q4_k_m.gguf.part-002",
+      "size": 1900000000,
+      "sha256": "bf0384479ab15c17b0a6ecfbc27e897ddf1e3d986d14fddedc2846a05ecf436b"
+    },
+    {
+      "name": "qwen2.5-7b-instruct-q4_k_m.gguf.part-003",
+      "size": 883073632,
+      "sha256": "0223ac6947db9ce42860e04d998cd60937d3a6895f3d64147adf120077692885"
+    }
+  ],
+  "files": [
+    {
+      "name": "qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf",
+      "size": 3993201344,
+      "sha256": "dfce12e3862a5283ccfb88221b48480e58745165de856439950d0f22590580db"
+    },
+    {
+      "name": "qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf",
+      "size": 689872288,
+      "sha256": "539cf93f78e887edea1c04e2d7d8cdaca9d01dae9c9025bcb8accbe29df3d72a"
+    }
+  ]
+}
