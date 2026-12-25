@@ -31,7 +31,7 @@ on:
         default: ""
         type: string
       tunnel_mode:
-        description: "Tunnel mode: '21tunnel' = stable https://orbit-localllm.21tunnel.com via MYTUNNEL_MASTER_API_KEY secret; 'localtunnel' = free random https://*.loca.lt URL; 'quick' = free random https://*.trycloudflare.com URL; 'named' = Cloudflare named tunnel via CLOUDFLARE_TUNNEL_TOKEN secret + public_url/TUNNEL_PUBLIC_URL"
+        description: "Tunnel mode: '21tunnel' = stable https://orbit.21tunnel.com via MYTUNNEL_MASTER_API_KEY secret; 'localtunnel' = free random https://*.loca.lt URL; 'quick' = free random https://*.trycloudflare.com URL; 'named' = Cloudflare named tunnel via CLOUDFLARE_TUNNEL_TOKEN secret + public_url/TUNNEL_PUBLIC_URL"
         required: false
         default: 21tunnel
         type: choice
@@ -192,7 +192,7 @@ jobs:
         shell: bash
         env:
           MYTUNNEL_MASTER_API_KEY: ${{ secrets.MYTUNNEL_MASTER_API_KEY }}
-          MYTUNNEL_PROJECT: localllm
+          MYTUNNEL_PROJECT: default
         run: |
           set -euo pipefail
 
@@ -462,7 +462,7 @@ jobs:
           URL=""
 
           if [ "$TUNNEL_MODE" = "21tunnel" ]; then
-            # 21tunnel: stable reserved subdomain on the localllm project.
+            # 21tunnel: stable reserved subdomain on the default project.
             # Uses the short-lived project key minted for this run.
 
             if [ -z "${MYTUNNEL_TOKEN_FILE:-}" ] || [ ! -s "$MYTUNNEL_TOKEN_FILE" ]; then
@@ -728,7 +728,7 @@ jobs:
             echo "| Engine | llama.cpp (prebuilt) |"
             echo "| Model source | GitHub Release \`model-qwen2.5-7b-instruct\` (3 parts, SHA-256 verified) |"
             if [ "$TUNNEL_MODE" = "21tunnel" ]; then
-              echo "| Tunnel | 21tunnel (\`https://orbit-localllm.21tunnel.com\`, stable reserved subdomain) |"
+              echo "| Tunnel | 21tunnel (\`https://orbit.21tunnel.com\`, stable reserved subdomain) |"
             elif [ "$TUNNEL_MODE" = "localtunnel" ]; then
               echo "| Tunnel | LocalTunnel reverse tunnel (\`scripts/localtunnel.js\`, free random loca.lt URL) |"
             elif [ "$TUNNEL_MODE" = "quick" ]; then
