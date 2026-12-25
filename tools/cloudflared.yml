@@ -1,10 +1,13 @@
-# Optional local Cloudflare Quick Tunnel configuration for LocalLLM.
+# Cloudflare Quick Tunnel configuration for LocalLLM.
 #
-# The GitHub Actions workflow uses the named tunnel token stored in the
-# CLOUDFLARE_TUNNEL_TOKEN repository secret instead of this config.
-#
-# Local quick tunnel usage:
+# Used by .github/workflows/llama.yml by default (tunnel_mode: quick),
+# which gives a free random https://*.trycloudflare.com URL per run.
+# For local usage:
 #   ./tools/cloudflared tunnel --config tools/cloudflared.yml
+#
+# The optional tunnel_mode: named uses the CLOUDFLARE_TUNNEL_TOKEN
+# repository secret instead of this config and needs a domain in
+# Cloudflare for a Public Hostname route.
 #
 # Quick Tunnels are ephemeral: each start creates a new random
 # https://*.trycloudflare.com URL and needs no account or credentials.

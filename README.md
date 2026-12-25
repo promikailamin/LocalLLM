@@ -14,7 +14,7 @@ Self-contained llama.cpp + Qwen2.5-7B-Instruct server setup for GitHub Actions:
 |---|---|
 | `llama.cpp/` | Prebuilt llama.cpp binaries (Linux x86_64 CPU build `b13707`) |
 | `tools/cloudflared` | Prebuilt `cloudflared` 2026.12.2 (linux-amd64) |
-| `tools/cloudflared.yml` | Optional local Quick Tunnel config (the workflow uses the named tunnel token secret) |
+| `tools/cloudflared.yml` | Quick Tunnel config (default workflow mode; `http://127.0.0.1:11434`, QUIC) |
 | `models/SHA256SUMS` | SHA-256 hashes of the 3 release parts and the 2 reconstructed GGUF files |
 | `models/manifest.json` | Machine-readable model/release/part metadata |
 | `models/README.md` | Release details and manual download/reassembly instructions |
@@ -46,16 +46,17 @@ Source model: [Qwen/Qwen2.5-7B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen2.
 2. Choose the model (`qwen2.5-7b-instruct`).
 3. Set `timeout_minutes` (default `330`, max `345`; hosted runners allow at most 6 hours per job).
 4. Optionally adjust `context_size` (default `4096`) and `threads` (default `0` = auto).
-5. If the named tunnel's public hostname is configured in Cloudflare, set `public_url` (e.g. `https://llm.example.com`) or set the repository variable `TUNNEL_PUBLIC_URL` once.
+5. Choose `tunnel_mode` (default **`quick`** = free random `trycloudflare.com` URL, no domain needed; `named` = token-based tunnel, requires a domain in Cloudflare).
 
-Once the run reaches **Start Cloudflare Tunnel**, the job summary contains the public URL (when known), for example:
+Once the run reaches **Start Cloudflare Tunnel**, the job summary contains the public URL, for example:
 
 ```
+Cloudflare Quick Tunnel URL: https://random-words.trycloudflare.com
 Public URL: https://random-words.trycloudflare.com
 API Base:   https://random-words.trycloudflare.com/v1
 ```
 
-The URL stays live until `timeout_minutes` elapse or the run is cancelled.
+With `tunnel_mode: quick`, the URL **changes on every run** (it is a random Cloudflare-assigned hostname, possibly with a regional subdomain like `.z1.trycloudflare.com`). It stays live until `timeout_minutes` elapse or the run is cancelled.
 
 ## API examples
 
@@ -93,17 +94,33 @@ curl "$URL/health"
 
 ## Tunnel
 
-The workflow uses a **Cloudflare named tunnel** (`4061d4b3-dbe6-4a74-82d2-f3fdf654f554`) via the committed binary:
+The workflow supports two Cloudflare tunnel modes via the `tunnel_mode` input.
+
+### Quick Tunnel (default — free, no domain or account needed)
+
+- Needs no Cloudflare account, domain, or token.
+- Cloudflare assigns a random `https://*.trycloudflare.com` URL on each start (possibly with a regional subdomain such as `.z1.trycloudflare.com`).
+- The workflow starts it with the committed binary and config:
+
+```bash
+./tools/cloudflared tunnel --config tools/cloudflared.yml
+```
+
+- The URL is printed in the run log and job summary, and stays live until `timeout_minutes` elapse or the run is cancelled. A stable hostname is not possible with a Quick Tunnel.
+
+### Named tunnel (optional — requires a domain in your Cloudflare account)
+
+- Set `tunnel_mode: named`; the workflow then runs:
 
 ```bash
 ./tools/cloudflared tunnel --no-autoupdate run --token "$CLOUDFLARE_TUNNEL_TOKEN"
 ```
 
-- The tunnel token is stored as the encrypted GitHub Actions secret **`CLOUDFLARE_TUNNEL_TOKEN`**; it is not committed to Git.
-- Configure the public hostname in Cloudflare: **Zero Trust → Networks → Tunnels → tunnel `4061d4b3-dbe6-4a74-82d2-f3fdf654f554` → Public Hostname → service `HTTP` → `127.0.0.1:11434`** (or `http://localhost:11434`).
-- Set the repository variable `TUNNEL_PUBLIC_URL` (or supply the workflow input `public_url`) to that hostname so the workflow can verify the public `/v1/models` endpoint and print ready-to-use curl commands. If unset, the workflow still connects the tunnel and skips the public check.
+- The tunnel token is stored as the encrypted GitHub Actions secret **`CLOUDFLARE_TUNNEL_TOKEN`** (tunnel `4061d4b3-dbe6-4a74-82d2-f3fdf654f554`); it is never committed to Git.
+- A tunnel token only connects the connector. Routing a public hostname to it requires a **Public Hostname** configured on the named tunnel in Cloudflare, and that requires a domain added to your Cloudflare account. Without a domain, use the default Quick Tunnel.
+- If you do have a domain: **Zero Trust → Networks → Tunnels → tunnel `4061d4b3-dbe6-4a74-82d2-f3fdf654f554` → Public Hostname → service `HTTP` → `127.0.0.1:11434`**, then set the repository variable `TUNNEL_PUBLIC_URL` or pass `public_url` when running the workflow.
 
-For local testing without the named tunnel token, `tools/cloudflared.yml` can still be used for an ephemeral Quick Tunnel:
+For local testing without the workflow:
 
 ```bash
 ./tools/cloudflared tunnel --config tools/cloudflared.yml
@@ -112,6 +129,6 @@ For local testing without the named tunnel token, `tools/cloudflared.yml` can st
 ## Notes
 
 - Checkout is now fast (~100 MB repo); the workflow downloads the 4.7 GB model from the GitHub Release on each run and verifies every part and output file with SHA-256.
-- The Cloudflare tunnel token is stored only as the encrypted Actions secret `CLOUDFLARE_TUNNEL_TOKEN`. Rotate the token in Cloudflare and update the secret if it is ever exposed.
+- The default Quick Tunnel needs no credentials. The optional named-tunnel token is stored only as the encrypted Actions secret `CLOUDFLARE_TUNNEL_TOKEN`; rotate the token in Cloudflare and update the secret if it is ever exposed.
 - The workflow uses GitHub-hosted `ubuntu-latest` runners (CPU only, no GPU). Expect a few tokens per second; generation is slow compared with GPU hosting.
 - The model parts were removed from the Git repository and its history; only the manifest/checksums remain in `models/`.

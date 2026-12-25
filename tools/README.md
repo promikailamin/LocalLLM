@@ -8,23 +8,21 @@ Prebuilt command-line tools committed to the repository so the workflow does not
 - Platform: Linux x86_64 (`cloudflared-linux-amd64`)
 - Source: <https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64>
 - License: Apache-2.0 (Cloudflare)
-- Config: `tools/cloudflared.yml` is an optional local Quick Tunnel config. The workflow uses the repository secret `CLOUDFLARE_TUNNEL_TOKEN` (named tunnel `4061d4b3-dbe6-4a74-82d2-f3fdf654f554`).
+- Config: `tools/cloudflared.yml` is the Quick Tunnel config used by the workflow in the default free `tunnel_mode: quick` (no domain or account needed; random `https://*.trycloudflare.com` URL per run). The optional `tunnel_mode: named` uses the repository secret `CLOUDFLARE_TUNNEL_TOKEN` (tunnel `4061d4b3-dbe6-4a74-82d2-f3fdf654f554`), which requires a domain in Cloudflare for a public hostname route.
 
-Used by `.github/workflows/llama.yml` with the named tunnel token:
-
-```bash
-./tools/cloudflared tunnel --no-autoupdate run --token "$CLOUDFLARE_TUNNEL_TOKEN"
-```
-
-The token is stored only as the GitHub Actions secret `CLOUDFLARE_TUNNEL_TOKEN` and is never committed to the repository.
-
-For local Quick Tunnels without an account/token (ephemeral random URL), still available:
+Used by `.github/workflows/llama.yml` in Quick Tunnel mode (default):
 
 ```bash
 ./tools/cloudflared tunnel --config tools/cloudflared.yml
 ```
 
-The public hostname for the named tunnel is configured in the Cloudflare dashboard (Networks → Tunnels → tunnel `4061d4b3-dbe6-4a74-82d2-f3fdf654f554` → Public Hostname → service `HTTP` → `127.0.0.1:11434`). Set the workflow input `public_url` or repository variable `TUNNEL_PUBLIC_URL` (e.g. `https://llm.example.com`) so the workflow can verify the public API and print the URL.
+Optional named-tunnel mode:
+
+```bash
+./tools/cloudflared tunnel --no-autoupdate run --token "$CLOUDFLARE_TUNNEL_TOKEN"
+```
+
+The named-tunnel token is stored only as the GitHub Actions secret `CLOUDFLARE_TUNNEL_TOKEN` and is never committed to the repository. A connector token cannot create Public Hostname routes or DNS records by itself; configure a **Public Hostname** on tunnel `4061d4b3-dbe6-4a74-82d2-f3fdf654f554` (service `HTTP` → `127.0.0.1:11434`) in the Cloudflare dashboard, then set the workflow input `public_url` or repository variable `TUNNEL_PUBLIC_URL` (e.g. `https://llm.example.com`) so the workflow can verify the public API and print the URL. If no domain is available, keep the default Quick Tunnel mode.
 
 To refresh it:
 

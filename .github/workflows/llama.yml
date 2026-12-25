@@ -26,10 +26,18 @@ on:
         default: 0
         type: number
       public_url:
-        description: "Public URL of the named Cloudflare tunnel (e.g. https://llm.example.com). Optional; falls back to repository variable TUNNEL_PUBLIC_URL."
+        description: "Public URL of the named Cloudflare tunnel (e.g. https://llm.example.com). Only used when tunnel_mode=named; falls back to repository variable TUNNEL_PUBLIC_URL."
         required: false
         default: ""
         type: string
+      tunnel_mode:
+        description: "Tunnel mode: 'quick' = free random https://*.trycloudflare.com URL (no domain needed); 'named' = uses CLOUDFLARE_TUNNEL_TOKEN secret + public_url/TUNNEL_PUBLIC_URL"
+        required: false
+        default: quick
+        type: choice
+        options:
+          - quick
+          - named
 
 permissions:
   contents: read
@@ -299,6 +307,7 @@ jobs:
         env:
           MODEL: ${{ steps.resolve.outputs.model }}
           TIMEOUT: ${{ inputs.timeout_minutes }}
+          TUNNEL_MODE: ${{ inputs.tunnel_mode }}
           CLOUDFLARE_TUNNEL_TOKEN: ${{ secrets.CLOUDFLARE_TUNNEL_TOKEN }}
           PUBLIC_URL: ${{ inputs.public_url || vars.TUNNEL_PUBLIC_URL }}
         run: |
@@ -315,12 +324,23 @@ jobs:
             exit 1
           fi
 
-          if [ -z "${CLOUDFLARE_TUNNEL_TOKEN:-}" ]; then
-            echo "Missing secret CLOUDFLARE_TUNNEL_TOKEN" >&2
-            exit 1
-          fi
-
           SERVER_PID="$(cat "$PID_FILE")"
+          TUNNEL_PID=""
+
+          cleanup() {
+            echo "Stopping Cloudflare tunnel..."
+
+            if [ -n "${TUNNEL_PID:-}" ]; then
+              kill "$TUNNEL_PID" 2>/dev/null || true
+              wait "$TUNNEL_PID" 2>/dev/null || true
+            fi
+
+            echo "Stopping llama-server..."
+
+            kill "$SERVER_PID" 2>/dev/null || true
+          }
+
+          trap cleanup EXIT INT TERM
 
           # Verify llama-server before exposing it.
           echo "Checking llama-server..."
@@ -331,65 +351,103 @@ jobs:
 
           cat "$RUNNER_TEMP/local-models.json" | jq .
 
-          # Start the Cloudflare named tunnel using the tunnel token secret.
+          URL=""
 
-          echo ""
-          echo "Starting Cloudflare named tunnel..."
+          if [ "$TUNNEL_MODE" = "quick" ]; then
+            # Free Quick Tunnel: no domain, account, or token needed.
+            # Cloudflare assigns a random https://*.trycloudflare.com URL.
 
-          "$CLOUDFLARED" tunnel \
-            --no-autoupdate \
-            run \
-            --token "$CLOUDFLARE_TUNNEL_TOKEN" \
-            > "$LOG" 2>&1 &
+            echo ""
+            echo "Starting Cloudflare Quick Tunnel..."
 
-          TUNNEL_PID=$!
+            "$CLOUDFLARED" tunnel \
+              --config "$GITHUB_WORKSPACE/tools/cloudflared.yml" \
+              > "$LOG" 2>&1 &
 
-          cleanup() {
-            echo "Stopping Cloudflare tunnel..."
+            TUNNEL_PID=$!
 
-            kill "$TUNNEL_PID" 2>/dev/null || true
-            wait "$TUNNEL_PID" 2>/dev/null || true
+            for i in $(seq 1 90); do
+              URL=$(
+                grep -Eo \
+                  'https://[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*\.trycloudflare\.com' \
+                  "$LOG" |
+                  head -1 || true
+              )
 
-            echo "Stopping llama-server..."
+              if [ -n "$URL" ]; then
+                break
+              fi
 
-            kill "$SERVER_PID" 2>/dev/null || true
-          }
+              if ! kill -0 "$TUNNEL_PID" 2>/dev/null; then
+                cat "$LOG"
+                echo "Cloudflare Quick Tunnel failed"
+                exit 1
+              fi
 
-          trap cleanup EXIT INT TERM
+              sleep 2
+            done
 
-          # Wait for the tunnel to register a connection with Cloudflare.
-
-          CONNECTED=0
-
-          for i in $(seq 1 60); do
-            if grep -q 'Registered tunnel connection' "$LOG" 2>/dev/null; then
-              CONNECTED=1
-              break
-            fi
-
-            if ! kill -0 "$TUNNEL_PID" 2>/dev/null; then
+            if [ -z "$URL" ]; then
               cat "$LOG"
-              echo "Cloudflare tunnel failed"
+              echo "Could not obtain Cloudflare Quick Tunnel URL"
               exit 1
             fi
 
-            sleep 2
-          done
+            echo ""
+            echo "Cloudflare Quick Tunnel URL: $URL"
+          elif [ "$TUNNEL_MODE" = "named" ]; then
+            # Named tunnel using the CLOUDFLARE_TUNNEL_TOKEN secret.
+            # The public hostname/route must be configured in Cloudflare
+            # (which requires a domain in your Cloudflare account).
 
-          if [ "$CONNECTED" != "1" ]; then
-            cat "$LOG"
-            echo "Cloudflare tunnel did not register a connection in time"
+            if [ -z "${CLOUDFLARE_TUNNEL_TOKEN:-}" ]; then
+              echo "Missing secret CLOUDFLARE_TUNNEL_TOKEN" >&2
+              exit 1
+            fi
+
+            echo ""
+            echo "Starting Cloudflare named tunnel..."
+
+            "$CLOUDFLARED" tunnel \
+              --no-autoupdate \
+              run \
+              --token "$CLOUDFLARE_TUNNEL_TOKEN" \
+              > "$LOG" 2>&1 &
+
+            TUNNEL_PID=$!
+
+            CONNECTED=0
+
+            for i in $(seq 1 60); do
+              if grep -q 'Registered tunnel connection' "$LOG" 2>/dev/null; then
+                CONNECTED=1
+                break
+              fi
+
+              if ! kill -0 "$TUNNEL_PID" 2>/dev/null; then
+                cat "$LOG"
+                echo "Cloudflare tunnel failed"
+                exit 1
+              fi
+
+              sleep 2
+            done
+
+            if [ "$CONNECTED" != "1" ]; then
+              cat "$LOG"
+              echo "Cloudflare tunnel did not register a connection in time"
+              exit 1
+            fi
+
+            echo ""
+            echo "Cloudflare named tunnel is connected."
+            grep 'Registered tunnel connection' "$LOG" | head -1 || true
+
+            URL="${PUBLIC_URL%/}"
+          else
+            echo "Unsupported tunnel_mode: $TUNNEL_MODE (expected 'quick' or 'named')" >&2
             exit 1
           fi
-
-          echo ""
-          echo "Cloudflare named tunnel is connected."
-          grep 'Registered tunnel connection' "$LOG" | head -1 || true
-
-          # Public hostname is configured on the Cloudflare named tunnel
-          # (Public Hostname -> HTTP -> 127.0.0.1:11434).
-
-          URL="${PUBLIC_URL%/}"
 
           # Wait for public API readiness when a public hostname is known.
 
@@ -456,9 +514,10 @@ jobs:
             cat "$RUNNER_TEMP/public-models.json" | jq .
           else
             echo ""
-            echo "No public_url input or TUNNEL_PUBLIC_URL repository variable is set."
-            echo "Tunnel is connected; skipping public API verification."
-            echo "Add a Public Hostname (HTTP -> 127.0.0.1:11434) to this tunnel in Cloudflare, then set TUNNEL_PUBLIC_URL or pass public_url."
+            echo "No public hostname is known for the named tunnel."
+            echo "Named tunnel is connected; skipping public API verification."
+            echo "A named tunnel route needs a domain in Cloudflare (Public Hostname -> HTTP -> 127.0.0.1:11434)."
+            echo "For a free URL with no domain, run with tunnel_mode=quick (default)."
           fi
 
           # Publish connection details.
@@ -471,7 +530,11 @@ jobs:
             echo "| Model | \`$MODEL\` |"
             echo "| Engine | llama.cpp (prebuilt) |"
             echo "| Model source | GitHub Release \`model-qwen2.5-7b-instruct\` (3 parts, SHA-256 verified) |"
-            echo "| Tunnel | Cloudflare named tunnel (\`CLOUDFLARE_TUNNEL_TOKEN\` secret) |"
+            if [ "$TUNNEL_MODE" = "quick" ]; then
+              echo "| Tunnel | Cloudflare Quick Tunnel (\`tools/cloudflared.yml\`, free random trycloudflare.com URL) |"
+            else
+              echo "| Tunnel | Cloudflare named tunnel (\`CLOUDFLARE_TUNNEL_TOKEN\` secret) |"
+            fi
             echo "| Status | Online |"
 
             if [ -n "$URL" ]; then
