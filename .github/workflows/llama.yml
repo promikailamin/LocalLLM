@@ -1,4 +1,4 @@
-name: Llama.cpp Server
+name: LocalLLM Server
 
 on:
   workflow_dispatch:
@@ -25,6 +25,14 @@ on:
         required: false
         default: 0
         type: number
+      server:
+        description: "Server engine to run (llama.cpp or ollama)"
+        required: false
+        default: llama.cpp
+        type: choice
+        options:
+          - llama.cpp
+          - ollama
       public_url:
         description: "Public URL of the named Cloudflare tunnel (e.g. https://llm.example.com). Only used when tunnel_mode=named; falls back to repository variable TUNNEL_PUBLIC_URL."
         required: false
@@ -138,6 +146,22 @@ jobs:
           fi
 
           jq --version
+
+      - name: Install Ollama
+        if: inputs.server == 'ollama'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if ! command -v zstd >/dev/null 2>&1; then
+            echo "Installing zstd..."
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends zstd
+          fi
+
+          echo "Installing Ollama..."
+          curl -fsSL https://ollama.com/install.sh | sh
+          echo "ollama version: $(ollama --version)"
 
       - name: Install localtunnel
         if: inputs.tunnel_mode == 'localtunnel'
@@ -329,77 +353,143 @@ jobs:
           echo "Model files ready:"
           ls -lh "$MODEL_DIR"
 
-      - name: Start llama-server
+      - name: Import Ollama model
+        if: inputs.server == 'ollama'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ -z "${MODEL_DIR:-}" ]; then
+            echo "MODEL_DIR not set" >&2
+            exit 1
+          fi
+
+          shopt -s nullglob
+          FILES=("$MODEL_DIR"/qwen2.5-7b-instruct-q4_k_m-*.gguf)
+          if [ ${#FILES[@]} -eq 0 ]; then
+            echo "No GGUF files found in $MODEL_DIR" >&2
+            exit 1
+          fi
+
+          MODFILE="$MODEL_DIR/Modelfile"
+          {
+            echo "FROM $MODEL_DIR/qwen2.5-7b-instruct-q4_k_m-*.gguf"
+          } > "$MODFILE"
+
+          echo "Importing Ollama model from: ${FILES[*]}"
+          ollama create qwen2.5-7b-instruct -f "$MODFILE"
+
+          echo "Model files in $MODEL_DIR:"
+          ls -lh "$MODEL_DIR"
+
+      - name: Start server
         shell: bash
         env:
           MODEL: ${{ steps.resolve.outputs.model }}
           MAIN_FILE: ${{ steps.resolve.outputs.main_file }}
           CONTEXT_SIZE: ${{ inputs.context_size || 4096 }}
           THREADS: ${{ inputs.threads || 0 }}
+          SERVER_ENGINE: ${{ inputs.server }}
         run: |
           set -euo pipefail
 
-          MODEL_PATH="$MODEL_DIR/$MAIN_FILE"
-          LOG="$RUNNER_TEMP/llama-server.log"
-          PID_FILE="$RUNNER_TEMP/llama-server.pid"
+          LOG="$RUNNER_TEMP/server.log"
+          PID_FILE="$RUNNER_TEMP/server.pid"
           LOCAL_URL="http://127.0.0.1:11434"
 
-          if [ "$THREADS" -le 0 ]; then
-            THREADS="$(nproc)"
-          fi
+          if [ "$SERVER_ENGINE" = "llama.cpp" ]; then
+            MODEL_PATH="$MODEL_DIR/$MAIN_FILE"
+            if [ "$THREADS" -le 0 ]; then
+              THREADS="$(nproc)"
+            fi
 
-          echo "Starting llama-server..."
-          echo "Model: $MODEL_PATH"
-          echo "Alias: $MODEL"
-          echo "Context size: $CONTEXT_SIZE"
-          echo "Threads: $THREADS"
+            echo "Starting llama-server..."
+            echo "Model: $MODEL_PATH"
+            echo "Alias: $MODEL"
+            echo "Context size: $CONTEXT_SIZE"
+            echo "Threads: $THREADS"
 
-          nohup "$GITHUB_WORKSPACE/llama.cpp/llama-server" \
-            --model "$MODEL_PATH" \
-            --alias "$MODEL" \
-            --host 127.0.0.1 \
-            --port 11434 \
-            --ctx-size "$CONTEXT_SIZE" \
-            --threads "$THREADS" \
-            --threads-http 2 \
-            --parallel 1 \
-            --jinja \
-            > "$LOG" 2>&1 &
+            nohup "$GITHUB_WORKSPACE/llama.cpp/llama-server" \
+              --model "$MODEL_PATH" \
+              --alias "$MODEL" \
+              --host 127.0.0.1 \
+              --port 11434 \
+              --ctx-size "$CONTEXT_SIZE" \
+              --threads "$THREADS" \
+              --threads-http 2 \
+              --parallel 1 \
+              --jinja \
+              > "$LOG" 2>&1 &
 
-          SERVER_PID=$!
-          echo "$SERVER_PID" > "$PID_FILE"
-          echo "llama-server PID: $SERVER_PID"
+            SERVER_PID=$!
+            echo "$SERVER_PID" > "$PID_FILE"
+            echo "llama-server PID: $SERVER_PID"
 
-          echo "Waiting for llama-server to become ready..."
+            echo "Waiting for llama-server to become ready..."
 
-          READY=0
-          for i in $(seq 1 180); do
-            if ! kill -0 "$SERVER_PID" 2>/dev/null; then
-              echo "llama-server exited during startup"
-              cat "$LOG"
+            READY=0
+            for i in $(seq 1 180); do
+              if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+                echo "llama-server exited during startup"
+                cat "$LOG"
+                exit 1
+              fi
+
+              if curl -fsS --max-time 5 "$LOCAL_URL/health" >/dev/null 2>&1; then
+                READY=1
+                break
+              fi
+
+              sleep 2
+            done
+
+            if [ "$READY" != "1" ]; then
+              echo "llama-server did not become ready in time"
+              tail -n 200 "$LOG" || true
               exit 1
             fi
 
-            if curl -fsS --max-time 5 "$LOCAL_URL/health" >/dev/null 2>&1; then
-              READY=1
-              break
+            echo ""
+            echo "llama-server is ready!"
+            curl -fsS "$LOCAL_URL/v1/models" | jq .
+          else
+            echo "Starting ollama serve..."
+            nohup ollama serve > "$LOG" 2>&1 &
+            SERVER_PID=$!
+            echo "$SERVER_PID" > "$PID_FILE"
+            echo "Ollama server PID: $SERVER_PID"
+
+            echo "Waiting for ollama to become ready..."
+
+            READY=0
+            for i in $(seq 1 180); do
+              if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+                echo "ollama exited during startup"
+                cat "$LOG"
+                exit 1
+              fi
+
+              if curl -fsS --max-time 5 "$LOCAL_URL/v1/models" >/dev/null 2>&1; then
+                READY=1
+                break
+              fi
+
+              sleep 2
+            done
+
+            if [ "$READY" != "1" ]; then
+              echo "ollama did not become ready in time"
+              tail -n 200 "$LOG" || true
+              exit 1
             fi
 
-            sleep 2
-          done
-
-          if [ "$READY" != "1" ]; then
-            echo "llama-server did not become ready in time"
-            tail -n 200 "$LOG" || true
-            exit 1
+            echo ""
+            echo "Ollama server is ready!"
+            curl -fsS "$LOCAL_URL/v1/models" | jq .
           fi
 
           echo ""
-          echo "llama-server is ready!"
-          curl -fsS "$LOCAL_URL/v1/models" | jq .
-
-          echo ""
-          echo "llama-server log tail:"
+          echo "server log tail:"
           tail -n 30 "$LOG" || true
 
       # ---------------------------------
@@ -418,8 +508,8 @@ jobs:
           set -euo pipefail
 
           LOG="$RUNNER_TEMP/cloudflared.log"
-          SERVER_LOG="$RUNNER_TEMP/llama-server.log"
-          PID_FILE="$RUNNER_TEMP/llama-server.pid"
+          SERVER_LOG="$RUNNER_TEMP/server.log"
+          PID_FILE="$RUNNER_TEMP/server.pid"
           LOCAL_URL="http://127.0.0.1:11434"
           CLOUDFLARED="$GITHUB_WORKSPACE/tools/cloudflared"
 
@@ -443,15 +533,15 @@ jobs:
               rm -f "$MYTUNNEL_TOKEN_FILE"
             fi
 
-            echo "Stopping llama-server..."
+            echo "Stopping server..."
 
             kill "$SERVER_PID" 2>/dev/null || true
           }
 
           trap cleanup EXIT INT TERM
 
-          # Verify llama-server before exposing it.
-          echo "Checking llama-server..."
+          # Verify server before exposing it.
+          echo "Checking server..."
 
           curl -fsS \
             "$LOCAL_URL/v1/models" \
@@ -777,7 +867,7 @@ jobs:
           echo "Timeout: $TIMEOUT minutes"
           echo "=========================================="
 
-          # Keep tunnel and llama-server alive.
+          # Keep tunnel and server alive.
 
           elapsed=0
           limit=$((TIMEOUT * 60))
@@ -793,7 +883,7 @@ jobs:
             fi
 
             if ! kill -0 "$SERVER_PID" 2>/dev/null; then
-              echo "llama-server stopped"
+              echo "Server stopped"
               tail -n 100 "$SERVER_LOG" || true
               exit 1
             fi

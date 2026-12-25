@@ -8,7 +8,7 @@ Self-contained llama.cpp + Qwen2.5-7B-Instruct server setup for GitHub Actions:
 - **21tunnel** — default tunnel mode (`tunnel_mode: 21tunnel`): the workflow downloads the `mytunnel` CLI, mints a short-lived project key for the `default` project from the `MYTUNNEL_MASTER_API_KEY` secret, and exposes the server at the stable reserved URL `https://orbit.21tunnel.com`.
 - **`models/`** — lightweight manifest/checksums only (no model blobs in Git).
 - **GitHub Release [`model-qwen2.5-7b-instruct`](https://github.com/promikailamin/LocalLLM/releases/tag/model-qwen2.5-7b-instruct)** — hosts the Qwen2.5-7B-Instruct Q4_K_M model split into 3 assets of ≤1.9 GB, under GitHub's 2 GB release-asset limit.
-- **`.github/workflows/llama.yml`** — manual workflow that downloads the model from the release, verifies SHA-256, reassembles the two GGUF files, starts `llama-server`, starts the selected public tunnel (21tunnel by default), and keeps it online.
+- **`.github/workflows/llama.yml`** — manual workflow that downloads the model from the release, verifies SHA-256, reassembles the two GGUF files, starts the selected server (`llama-server` or Ollama), starts the selected public tunnel (21tunnel by default), and keeps it online.
 
 ## Repository layout
 
@@ -39,17 +39,18 @@ The three parts concatenate to the two official split GGUF files (total 4,683,07
 - `qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf` (3,993,201,344 bytes)
 - `qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf` (689,872,288 bytes)
 
-At runtime the workflow downloads the 3 release assets in parallel, checks each part's SHA-256 against `models/SHA256SUMS`, rebuilds both GGUF files in `$RUNNER_TEMP/models/`, verifies their SHA-256, and starts `llama-server`.
+At runtime the workflow downloads the 3 release assets in parallel, checks each part's SHA-256 against `models/SHA256SUMS`, rebuilds both GGUF files in `$RUNNER_TEMP/models/`, verifies their SHA-256, and starts the selected server (`llama-server` for `server: llama.cpp`, or `ollama serve` for `server: ollama`).
 
 Source model: [Qwen/Qwen2.5-7B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF) (Q4_K_M, Apache-2.0).
 
 ## Run the workflow
 
-1. Open **Actions → Llama.cpp Server → Run workflow**.
+1. Open **Actions → LocalLLM Server → Run workflow**.
 2. Choose the model (`qwen2.5-7b-instruct`).
 3. Set `timeout_minutes` (default `330`, max `345`; hosted runners allow at most 6 hours per job).
 4. Optionally adjust `context_size` (default `4096`) and `threads` (default `0` = auto).
 5. Choose `tunnel_mode` (default **`21tunnel`** = stable `https://orbit.21tunnel.com` via the `MYTUNNEL_MASTER_API_KEY` secret; `localtunnel` = free random `loca.lt` URL; `quick` = free random `trycloudflare.com` URL; `named` = Cloudflare token-based tunnel, requires a domain in Cloudflare).
+6. Choose `server` (default **`llama.cpp`** = run the prebuilt `llama-server`; `ollama` = install Ollama, import the downloaded GGUF via a `Modelfile` + `ollama create`, then run `ollama serve`).
 
 Once the run reaches **Start Public Tunnel**, the job summary contains the public URL, for example:
 
@@ -60,6 +61,13 @@ API Base:   https://orbit.21tunnel.com/v1
 ```
 
 With `21tunnel`, the URL is the same reserved subdomain on every run. With `localtunnel` or `quick`, the URL **changes on every run** (a random hostname assigned by the tunnel service). It stays live until `timeout_minutes` elapse or the run is cancelled.
+
+## Server engine
+
+The workflow has a `server` input (default `llama.cpp`):
+
+- **`llama.cpp`** (default) — starts the prebuilt `llama-server` with the reassembled GGUF files, using `context_size` and `threads`.
+- **`ollama`** — installs Ollama (plus `zstd`), imports the reassembled GGUF(s) via a generated `Modelfile` and `ollama create qwen2.5-7b-instruct`, then runs `ollama serve`. Ollama exposes the same OpenAI-compatible endpoints (`/v1/models`, `/v1/chat/completions`, etc.) on `127.0.0.1:11434`.
 
 ## API examples
 
