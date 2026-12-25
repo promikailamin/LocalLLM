@@ -31,7 +31,7 @@ on:
         default: ""
         type: string
       tunnel_mode:
-        description: "Tunnel mode: '21tunnel' = stable https://llm-localllm.21tunnel.com via MYTUNNEL_MASTER_API_KEY secret; 'localtunnel' = free random https://*.loca.lt URL; 'quick' = free random https://*.trycloudflare.com URL; 'named' = Cloudflare named tunnel via CLOUDFLARE_TUNNEL_TOKEN secret + public_url/TUNNEL_PUBLIC_URL"
+        description: "Tunnel mode: '21tunnel' = stable https://orbit-localllm.21tunnel.com via MYTUNNEL_MASTER_API_KEY secret; 'localtunnel' = free random https://*.loca.lt URL; 'quick' = free random https://*.trycloudflare.com URL; 'named' = Cloudflare named tunnel via CLOUDFLARE_TUNNEL_TOKEN secret + public_url/TUNNEL_PUBLIC_URL"
         required: false
         default: 21tunnel
         type: choice
@@ -474,7 +474,7 @@ jobs:
             echo "Starting 21tunnel..."
 
             "$MYTUNNEL_BIN" http 11434 \
-              --subdomain llm \
+              --subdomain orbit \
               --token-file "$MYTUNNEL_TOKEN_FILE" \
               > "$LOG" 2>&1 &
 
@@ -728,7 +728,7 @@ jobs:
             echo "| Engine | llama.cpp (prebuilt) |"
             echo "| Model source | GitHub Release \`model-qwen2.5-7b-instruct\` (3 parts, SHA-256 verified) |"
             if [ "$TUNNEL_MODE" = "21tunnel" ]; then
-              echo "| Tunnel | 21tunnel (\`https://llm-localllm.21tunnel.com\`, stable reserved subdomain) |"
+              echo "| Tunnel | 21tunnel (\`https://orbit-localllm.21tunnel.com\`, stable reserved subdomain) |"
             elif [ "$TUNNEL_MODE" = "localtunnel" ]; then
               echo "| Tunnel | LocalTunnel reverse tunnel (\`scripts/localtunnel.js\`, free random loca.lt URL) |"
             elif [ "$TUNNEL_MODE" = "quick" ]; then

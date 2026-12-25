@@ -5,7 +5,7 @@ Self-contained llama.cpp + Qwen2.5-7B-Instruct server setup for GitHub Actions:
 - **`llama.cpp/`** — prebuilt llama.cpp CPU binaries for Linux x86_64 (build `b13707`, `llama-server` 1.2.0-dev), committed directly.
 - **`tools/cloudflared`** + **`tools/cloudflared.yml`** — prebuilt Cloudflare Tunnel client (`2026.12.2`) and its committed Quick Tunnel config (used by `tunnel_mode: quick`).
 - **`scripts/localtunnel.js`** — LocalTunnel reverse tunnel client (used by `tunnel_mode: localtunnel`).
-- **21tunnel** — default tunnel mode (`tunnel_mode: 21tunnel`): the workflow downloads the `mytunnel` CLI, mints a short-lived project key for the `localllm` project from the `MYTUNNEL_MASTER_API_KEY` secret, and exposes the server at the stable reserved URL `https://llm-localllm.21tunnel.com`.
+- **21tunnel** — default tunnel mode (`tunnel_mode: 21tunnel`): the workflow downloads the `mytunnel` CLI, mints a short-lived project key for the `localllm` project from the `MYTUNNEL_MASTER_API_KEY` secret, and exposes the server at the stable reserved URL `https://orbit-localllm.21tunnel.com`.
 - **`models/`** — lightweight manifest/checksums only (no model blobs in Git).
 - **GitHub Release [`model-qwen2.5-7b-instruct`](https://github.com/promikailamin/LocalLLM/releases/tag/model-qwen2.5-7b-instruct)** — hosts the Qwen2.5-7B-Instruct Q4_K_M model split into 3 assets of ≤1.9 GB, under GitHub's 2 GB release-asset limit.
 - **`.github/workflows/llama.yml`** — manual workflow that downloads the model from the release, verifies SHA-256, reassembles the two GGUF files, starts `llama-server`, starts the selected public tunnel (21tunnel by default), and keeps it online.
@@ -49,14 +49,14 @@ Source model: [Qwen/Qwen2.5-7B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen2.
 2. Choose the model (`qwen2.5-7b-instruct`).
 3. Set `timeout_minutes` (default `330`, max `345`; hosted runners allow at most 6 hours per job).
 4. Optionally adjust `context_size` (default `4096`) and `threads` (default `0` = auto).
-5. Choose `tunnel_mode` (default **`21tunnel`** = stable `https://llm-localllm.21tunnel.com` via the `MYTUNNEL_MASTER_API_KEY` secret; `localtunnel` = free random `loca.lt` URL; `quick` = free random `trycloudflare.com` URL; `named` = Cloudflare token-based tunnel, requires a domain in Cloudflare).
+5. Choose `tunnel_mode` (default **`21tunnel`** = stable `https://orbit-localllm.21tunnel.com` via the `MYTUNNEL_MASTER_API_KEY` secret; `localtunnel` = free random `loca.lt` URL; `quick` = free random `trycloudflare.com` URL; `named` = Cloudflare token-based tunnel, requires a domain in Cloudflare).
 
 Once the run reaches **Start Public Tunnel**, the job summary contains the public URL, for example:
 
 ```
-21tunnel URL: https://llm-localllm.21tunnel.com
-Public URL: https://llm-localllm.21tunnel.com
-API Base:   https://llm-localllm.21tunnel.com/v1
+21tunnel URL: https://orbit-localllm.21tunnel.com
+Public URL: https://orbit-localllm.21tunnel.com
+API Base:   https://orbit-localllm.21tunnel.com/v1
 ```
 
 With `21tunnel`, the URL is the same reserved subdomain on every run. With `localtunnel` or `quick`, the URL **changes on every run** (a random hostname assigned by the tunnel service). It stays live until `timeout_minutes` elapse or the run is cancelled.
@@ -105,10 +105,10 @@ The workflow supports four tunnel modes via the `tunnel_mode` input. All expose 
 - Downloads the `mytunnel` CLI (linux-x86_64) from `https://login.21tunnel.com/dl/latest`, verifies its SHA-256 against the published `SHA256SUMS`, and starts:
 
 ```bash
-mytunnel http 11434 --subdomain llm --token-file "$RUNNER_TEMP/mytunnel-project.key"
+mytunnel http 11434 --subdomain orbit --token-file "$RUNNER_TEMP/mytunnel-project.key"
 ```
 
-- The project-scoped tunnel URL is stable across runs: **`https://llm-localllm.21tunnel.com`**.
+- The project-scoped tunnel URL is stable across runs: **`https://orbit-localllm.21tunnel.com`**.
 - If the secret is missing or minting fails, the run fails during setup with the key redacted from logs.
 - The master key was shared in chat when setting this up; consider rotating it in the 21tunnel dashboard and updating the secret afterward.
 
