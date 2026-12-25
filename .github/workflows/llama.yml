@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       model:
-        description: "Model to serve (Qwen2.5-7B-Instruct, Q4_K_M GGUF from models/)"
+        description: "Model to serve (Qwen2.5-7B-Instruct, Q4_K_M GGUF from GitHub Release)"
         required: true
         default: qwen2.5-7b-instruct
         type: choice
@@ -25,6 +25,11 @@ on:
         required: false
         default: 0
         type: number
+      public_url:
+        description: "Public URL of the named Cloudflare tunnel (e.g. https://llm.example.com). Optional; falls back to repository variable TUNNEL_PUBLIC_URL."
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -289,11 +294,13 @@ jobs:
       # Start tunnel and keep alive
       # ---------------------------------
 
-      - name: Start Cloudflare Quick Tunnel
+      - name: Start Cloudflare Tunnel
         shell: bash
         env:
           MODEL: ${{ steps.resolve.outputs.model }}
           TIMEOUT: ${{ inputs.timeout_minutes }}
+          CLOUDFLARE_TUNNEL_TOKEN: ${{ secrets.CLOUDFLARE_TUNNEL_TOKEN }}
+          PUBLIC_URL: ${{ inputs.public_url || vars.TUNNEL_PUBLIC_URL }}
         run: |
           set -euo pipefail
 
@@ -308,6 +315,11 @@ jobs:
             exit 1
           fi
 
+          if [ -z "${CLOUDFLARE_TUNNEL_TOKEN:-}" ]; then
+            echo "Missing secret CLOUDFLARE_TUNNEL_TOKEN" >&2
+            exit 1
+          fi
+
           SERVER_PID="$(cat "$PID_FILE")"
 
           # Verify llama-server before exposing it.
@@ -319,13 +331,15 @@ jobs:
 
           cat "$RUNNER_TEMP/local-models.json" | jq .
 
-          # Start Cloudflare Quick Tunnel using the committed binary.
+          # Start the Cloudflare named tunnel using the tunnel token secret.
 
           echo ""
-          echo "Starting Cloudflare Quick Tunnel..."
+          echo "Starting Cloudflare named tunnel..."
 
           "$CLOUDFLARED" tunnel \
-            --config "$GITHUB_WORKSPACE/tools/cloudflared.yml" \
+            --no-autoupdate \
+            run \
+            --token "$CLOUDFLARE_TUNNEL_TOKEN" \
             > "$LOG" 2>&1 &
 
           TUNNEL_PID=$!
@@ -343,19 +357,13 @@ jobs:
 
           trap cleanup EXIT INT TERM
 
-          # Wait for public URL.
+          # Wait for the tunnel to register a connection with Cloudflare.
 
-          URL=""
+          CONNECTED=0
 
-          for i in $(seq 1 90); do
-            URL=$(
-              grep -Eo \
-                'https://[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*\.trycloudflare\.com' \
-                "$LOG" |
-                head -1 || true
-            )
-
-            if [ -n "$URL" ]; then
+          for i in $(seq 1 60); do
+            if grep -q 'Registered tunnel connection' "$LOG" 2>/dev/null; then
+              CONNECTED=1
               break
             fi
 
@@ -368,76 +376,90 @@ jobs:
             sleep 2
           done
 
-          if [ -z "$URL" ]; then
+          if [ "$CONNECTED" != "1" ]; then
             cat "$LOG"
-            echo "Could not obtain Cloudflare URL"
+            echo "Cloudflare tunnel did not register a connection in time"
             exit 1
           fi
 
           echo ""
-          echo "Cloudflare URL: $URL"
+          echo "Cloudflare named tunnel is connected."
+          grep 'Registered tunnel connection' "$LOG" | head -1 || true
 
-          # Wait for public API readiness.
-          #
-          # The tunnel URL may become available before
-          # its public routing is completely ready.
+          # Public hostname is configured on the Cloudflare named tunnel
+          # (Public Hostname -> HTTP -> 127.0.0.1:11434).
 
-          echo ""
-          echo "Testing public llama.cpp API..."
+          URL="${PUBLIC_URL%/}"
 
-          PUBLIC_STATUS="000"
+          # Wait for public API readiness when a public hostname is known.
 
-          for i in $(seq 1 60); do
-            PUBLIC_STATUS=$(
-              curl -sS \
-                --max-time 15 \
-                -o "$RUNNER_TEMP/public-models.json" \
-                -w "%{http_code}" \
+          PUBLIC_STATUS="skipped"
+
+          if [ -n "$URL" ]; then
+            echo ""
+            echo "Cloudflare URL: $URL"
+            echo ""
+            echo "Testing public llama.cpp API..."
+
+            PUBLIC_STATUS="000"
+
+            for i in $(seq 1 60); do
+              PUBLIC_STATUS=$(
+                curl -sS \
+                  --max-time 15 \
+                  -o "$RUNNER_TEMP/public-models.json" \
+                  -w "%{http_code}" \
+                  "$URL/v1/models" || true
+              )
+
+              if [ "$PUBLIC_STATUS" = "200" ]; then
+                break
+              fi
+
+              echo "Public API status: $PUBLIC_STATUS"
+              sleep 3
+            done
+
+            if [ "$PUBLIC_STATUS" != "200" ]; then
+              echo ""
+              echo "Public API verification failed"
+              echo "HTTP status: $PUBLIC_STATUS"
+
+              echo ""
+              echo "===== LOCAL API ====="
+
+              curl -i --max-time 15 \
+                "$LOCAL_URL/v1/models" || true
+
+              echo ""
+              echo "===== PUBLIC API ====="
+
+              curl -i --max-time 30 \
                 "$URL/v1/models" || true
-            )
 
-            if [ "$PUBLIC_STATUS" = "200" ]; then
-              break
+              echo ""
+              echo "===== CLOUDFLARED LOG ====="
+
+              cat "$LOG"
+
+              echo ""
+              echo "===== LLAMA-SERVER LOG ====="
+
+              tail -n 100 "$SERVER_LOG" || true
+
+              exit 1
             fi
 
-            echo "Public API status: $PUBLIC_STATUS"
-            sleep 3
-          done
-
-          if [ "$PUBLIC_STATUS" != "200" ]; then
             echo ""
-            echo "Public API verification failed"
-            echo "HTTP status: $PUBLIC_STATUS"
+            echo "Public API is working!"
 
+            cat "$RUNNER_TEMP/public-models.json" | jq .
+          else
             echo ""
-            echo "===== LOCAL API ====="
-
-            curl -i --max-time 15 \
-              "$LOCAL_URL/v1/models" || true
-
-            echo ""
-            echo "===== PUBLIC API ====="
-
-            curl -i --max-time 30 \
-              "$URL/v1/models" || true
-
-            echo ""
-            echo "===== CLOUDFLARED LOG ====="
-
-            cat "$LOG"
-
-            echo ""
-            echo "===== LLAMA-SERVER LOG ====="
-
-            tail -n 100 "$SERVER_LOG" || true
-
-            exit 1
+            echo "No public_url input or TUNNEL_PUBLIC_URL repository variable is set."
+            echo "Tunnel is connected; skipping public API verification."
+            echo "Add a Public Hostname (HTTP -> 127.0.0.1:11434) to this tunnel in Cloudflare, then set TUNNEL_PUBLIC_URL or pass public_url."
           fi
-
-          echo ""
-          echo "Public API is working!"
-
-          cat "$RUNNER_TEMP/public-models.json" | jq .
 
           # Publish connection details.
 
@@ -449,23 +471,32 @@ jobs:
             echo "| Model | \`$MODEL\` |"
             echo "| Engine | llama.cpp (prebuilt) |"
             echo "| Model source | GitHub Release \`model-qwen2.5-7b-instruct\` (3 parts, SHA-256 verified) |"
-            echo "| Tunnel | \`tools/cloudflared\` (committed binary) |"
+            echo "| Tunnel | Cloudflare named tunnel (\`CLOUDFLARE_TUNNEL_TOKEN\` secret) |"
             echo "| Status | Online |"
-            echo "| Public URL | $URL |"
-            echo "| API Base | \`$URL/v1\` |"
-            echo "| Models | \`$URL/v1/models\` |"
-            echo "| Chat Completions | \`$URL/v1/chat/completions\` |"
-            echo "| Completions | \`$URL/v1/completions\` |"
-            echo "| Health | \`$URL/health\` |"
+
+            if [ -n "$URL" ]; then
+              echo "| Public URL | $URL |"
+              echo "| API Base | \`$URL/v1\` |"
+              echo "| Models | \`$URL/v1/models\` |"
+              echo "| Chat Completions | \`$URL/v1/chat/completions\` |"
+              echo "| Completions | \`$URL/v1/completions\` |"
+              echo "| Health | \`$URL/health\` |"
+            else
+              echo "| Public URL | Not configured (set \`public_url\` input or \`TUNNEL_PUBLIC_URL\` variable) |"
+            fi
+
             echo "| Timeout | $TIMEOUT minutes |"
-            echo ""
-            echo "### Chat Completions API"
-            echo ""
-            echo '```bash'
-            echo "curl $URL/v1/chat/completions \\"
-            echo "  -H 'Content-Type: application/json' \\"
-            echo "  -d '{\"model\":\"$MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Hello\"}],\"stream\":false}'"
-            echo '```'
+
+            if [ -n "$URL" ]; then
+              echo ""
+              echo "### Chat Completions API"
+              echo ""
+              echo '```bash'
+              echo "curl $URL/v1/chat/completions \\"
+              echo "  -H 'Content-Type: application/json' \\"
+              echo "  -d '{\"model\":\"$MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Hello\"}],\"stream\":false}'"
+              echo '```'
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
           echo ""
@@ -473,9 +504,11 @@ jobs:
           echo "          LLAMA.CPP SERVER ONLINE"
           echo "=========================================="
           echo "Model: $MODEL"
-          echo "URL: $URL"
-          echo "API: $URL/v1"
-          echo "Chat: $URL/v1/chat/completions"
+          echo "URL: ${URL:-not configured}"
+          if [ -n "$URL" ]; then
+            echo "API: $URL/v1"
+            echo "Chat: $URL/v1/chat/completions"
+          fi
           echo "HTTP Status: $PUBLIC_STATUS"
           echo "Timeout: $TIMEOUT minutes"
           echo "=========================================="

@@ -8,17 +8,23 @@ Prebuilt command-line tools committed to the repository so the workflow does not
 - Platform: Linux x86_64 (`cloudflared-linux-amd64`)
 - Source: <https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64>
 - License: Apache-2.0 (Cloudflare)
-- Config: `tools/cloudflared.yml` (points at `http://127.0.0.1:11434`, no autoupdate, QUIC)
+- Config: `tools/cloudflared.yml` is an optional local Quick Tunnel config. The workflow uses the repository secret `CLOUDFLARE_TUNNEL_TOKEN` (named tunnel `4061d4b3-dbe6-4a74-82d2-f3fdf654f554`).
 
-Used by `.github/workflows/llama.yml` to open a Cloudflare Quick Tunnel to `http://127.0.0.1:11434`:
+Used by `.github/workflows/llama.yml` with the named tunnel token:
+
+```bash
+./tools/cloudflared tunnel --no-autoupdate run --token "$CLOUDFLARE_TUNNEL_TOKEN"
+```
+
+The token is stored only as the GitHub Actions secret `CLOUDFLARE_TUNNEL_TOKEN` and is never committed to the repository.
+
+For local Quick Tunnels without an account/token (ephemeral random URL), still available:
 
 ```bash
 ./tools/cloudflared tunnel --config tools/cloudflared.yml
 ```
 
-Quick Tunnels need no account, token, or credentials, and do not write any persistent config files. The public `*.trycloudflare.com` URL is random on every start (Cloudflare may add a regional subdomain such as `.z1.trycloudflare.com`), so the workflow reads the URL from the cloudflared log each run.
-
-Note: a fixed hostname requires a Cloudflare **named tunnel** (`cloudflared tunnel login`, a domain on Cloudflare, and `~/.cloudflared/<tunnel-id>.json` credentials). Those credentials are secrets and are intentionally not committed to this public repository.
+The public hostname for the named tunnel is configured in the Cloudflare dashboard (Networks → Tunnels → tunnel `4061d4b3-dbe6-4a74-82d2-f3fdf654f554` → Public Hostname → service `HTTP` → `127.0.0.1:11434`). Set the workflow input `public_url` or repository variable `TUNNEL_PUBLIC_URL` (e.g. `https://llm.example.com`) so the workflow can verify the public API and print the URL.
 
 To refresh it:
 
