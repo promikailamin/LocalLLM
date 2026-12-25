@@ -67,7 +67,7 @@ With `21tunnel`, the URL is the same reserved subdomain on every run. With `loca
 The workflow has a `server` input (default `llama.cpp`):
 
 - **`llama.cpp`** (default) — starts the prebuilt `llama-server` with the reassembled GGUF files, using `context_size` and `threads`.
-- **`ollama`** — installs Ollama (plus `zstd`), imports the reassembled GGUF(s) via a generated `Modelfile` and `ollama create qwen2.5-7b-instruct`, then runs `ollama serve`. Ollama exposes the same OpenAI-compatible endpoints (`/v1/models`, `/v1/chat/completions`, etc.) on `127.0.0.1:11434`.
+- **`ollama`** — installs Ollama (plus `zstd`), imports the reassembled GGUF(s) via a generated `Modelfile` and `ollama create qwen2.5-7b-instruct`, then runs `ollama serve`. Ollama exposes the same OpenAI-compatible endpoints (`/v1/models`, `/v1/chat/completions`, etc.) on `127.0.0.1:11434`. Because Ollama rejects requests whose `Host` header is not local while bound to loopback, the `ollama serve` invocations for this engine set `OLLAMA_HOST=0.0.0.0:11434`; the server is still reachable at `127.0.0.1:11434`, and tunneled requests that carry the public hostname in `Host` are accepted.
 
 ## API examples
 
@@ -97,7 +97,7 @@ curl "$URL/v1/completions" \
   -d '{"model":"qwen2.5-7b-instruct","prompt":"Hello","stream":false}'
 ```
 
-Health check:
+Health check (llama.cpp only; Ollama has no `/health`, use `/v1/models` or `/api/version`):
 
 ```bash
 curl "$URL/health"

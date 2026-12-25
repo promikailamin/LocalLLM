@@ -370,8 +370,13 @@ jobs:
 
           # `ollama create` requires a running Ollama server.
           if [ ! -f "$PID_FILE" ] || ! kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
-            echo "Starting ollama serve..."
-            nohup ollama serve > "$LOG" 2>&1 &
+            echo "Starting ollama serve (OLLAMA_HOST=0.0.0.0:11434)..."
+            # Bind 0.0.0.0: Ollama's Host-header guard rejects requests
+            # whose Host header is the public tunnel hostname (e.g.
+            # orbit.21tunnel.com). The guard only runs for loopback
+            # binds, so bind non-loopback to let tunneled requests
+            # through; the server is still reachable at 127.0.0.1:11434.
+            OLLAMA_HOST="0.0.0.0:11434" nohup ollama serve > "$LOG" 2>&1 &
             echo $! > "$PID_FILE"
             echo "Ollama server PID: $!"
           fi
@@ -415,7 +420,7 @@ jobs:
           MAIN_FILE: ${{ steps.resolve.outputs.main_file }}
           CONTEXT_SIZE: ${{ inputs.context_size || 4096 }}
           THREADS: ${{ inputs.threads || 0 }}
-          SERVER_ENGINE: ${{ inputs.server }}
+          SERVER_ENGINE: ${{ inputs.server || 'llama.cpp' }}
         run: |
           set -euo pipefail
 
@@ -483,8 +488,13 @@ jobs:
               echo "Ollama server already running (PID $(cat "$PID_FILE"))"
               SERVER_PID="$(cat "$PID_FILE")"
             else
-              echo "Starting ollama serve..."
-              nohup ollama serve > "$LOG" 2>&1 &
+              echo "Starting ollama serve (OLLAMA_HOST=0.0.0.0:11434)..."
+              # Bind 0.0.0.0: Ollama's Host-header guard rejects requests
+              # whose Host header is the public tunnel hostname (e.g.
+              # orbit.21tunnel.com). The guard only runs for loopback
+              # binds, so bind non-loopback to let tunneled requests
+              # through; the server is still reachable at 127.0.0.1:11434.
+              OLLAMA_HOST="0.0.0.0:11434" nohup ollama serve > "$LOG" 2>&1 &
               SERVER_PID=$!
               echo "$SERVER_PID" > "$PID_FILE"
               echo "Ollama server PID: $SERVER_PID"
@@ -533,6 +543,7 @@ jobs:
           MODEL: ${{ steps.resolve.outputs.model }}
           TIMEOUT: ${{ inputs.timeout_minutes }}
           TUNNEL_MODE: ${{ inputs.tunnel_mode }}
+          SERVER_ENGINE: ${{ inputs.server || 'llama.cpp' }}
           CLOUDFLARE_TUNNEL_TOKEN: ${{ secrets.CLOUDFLARE_TUNNEL_TOKEN }}
           PUBLIC_URL: ${{ inputs.public_url || vars.TUNNEL_PUBLIC_URL }}
         run: |
@@ -775,7 +786,7 @@ jobs:
             echo ""
             echo "Public URL: $URL"
             echo ""
-            echo "Testing public llama.cpp API..."
+            echo "Testing public API..."
 
             PUBLIC_STATUS="000"
 
@@ -819,7 +830,7 @@ jobs:
               cat "$LOG"
 
               echo ""
-              echo "===== LLAMA-SERVER LOG ====="
+              echo "===== SERVER LOG ====="
 
               tail -n 100 "$SERVER_LOG" || true
 
@@ -840,13 +851,18 @@ jobs:
 
           # Publish connection details.
 
+          ENGINE_DESC="ollama"
+          if [ "${SERVER_ENGINE:-llama.cpp}" = "llama.cpp" ]; then
+            ENGINE_DESC="llama.cpp (prebuilt)"
+          fi
+
           {
-            echo "## llama.cpp Model Server"
+            echo "## ${SERVER_ENGINE:-llama.cpp} Model Server"
             echo ""
             echo "| Property | Value |"
             echo "|---|---|"
             echo "| Model | \`$MODEL\` |"
-            echo "| Engine | llama.cpp (prebuilt) |"
+            echo "| Engine | \`$ENGINE_DESC\` |"
             echo "| Model source | GitHub Release \`model-qwen2.5-7b-instruct\` (3 parts, SHA-256 verified) |"
             if [ "$TUNNEL_MODE" = "21tunnel" ]; then
               echo "| Tunnel | 21tunnel (\`https://orbit.21tunnel.com\`, stable reserved subdomain) |"
@@ -865,7 +881,11 @@ jobs:
               echo "| Models | \`$URL/v1/models\` |"
               echo "| Chat Completions | \`$URL/v1/chat/completions\` |"
               echo "| Completions | \`$URL/v1/completions\` |"
-              echo "| Health | \`$URL/health\` |"
+              if [ "${SERVER_ENGINE:-llama.cpp}" = "llama.cpp" ]; then
+                echo "| Health | \`$URL/health\` |"
+              else
+                echo "| Health | n/a (Ollama has no /health; use /v1/models) |"
+              fi
             else
               echo "| Public URL | Not configured (set \`public_url\` input or \`TUNNEL_PUBLIC_URL\` variable) |"
             fi
@@ -886,7 +906,7 @@ jobs:
 
           echo ""
           echo "=========================================="
-          echo "          LLAMA.CPP SERVER ONLINE"
+          echo "          ${SERVER_ENGINE:-llama.cpp} SERVER ONLINE"
           echo "=========================================="
           echo "Model: $MODEL"
           echo "URL: ${URL:-not configured}"

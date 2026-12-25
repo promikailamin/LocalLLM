@@ -32,3 +32,15 @@ curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cl
 chmod +x tools/cloudflared
 ./tools/cloudflared --version
 ```
+
+## Ollama server engine (`server: ollama`)
+
+The workflow supports running the imported model with **Ollama** instead of `llama-server` (workflow input `server: ollama`). Steps in `.github/workflows/llama.yml`:
+
+- **Install Ollama** — installs the official script (`curl -fsSL https://ollama.com/install.sh | sh`) and ensures `zstd` is present (needed by `ollama create` for GGUF Modelfiles).
+- **Import Ollama model** — starts `ollama serve` (required by `ollama create`), waits for `http://127.0.0.1:11434/v1/models`, writes a `Modelfile` with `FROM <model_dir>/qwen2.5-7b-instruct-q4_k_m-*.gguf` (the glob covers the split GGUF parts), and runs `ollama create qwen2.5-7b-instruct -f Modelfile`. Ollama does not quantize on import.
+- **Start server** (Ollama engine) — reuses the running `ollama serve` and waits for readiness via `/v1/models`.
+
+The `ollama serve` invocations for this engine set `OLLAMA_HOST=0.0.0.0:11434`: Ollama's Host-header guard rejects requests whose `Host` header is not local while bound to loopback, which broke public URLs (the tunnel forwards the public hostname in `Host`). Binding non-loopback skips that guard; the server is still reachable at `127.0.0.1:11434`.
+
+Ollama API endpoints (same as the public URL under `/v1`): `/v1/models`, `/v1/chat/completions`, `/v1/completions`, etc. Ollama has no `/health` endpoint (llama.cpp does).
