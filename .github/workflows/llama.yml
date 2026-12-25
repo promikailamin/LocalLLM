@@ -364,6 +364,32 @@ jobs:
             exit 1
           fi
 
+          LOCAL_URL="http://127.0.0.1:11434"
+          PID_FILE="$RUNNER_TEMP/server.pid"
+          LOG="$RUNNER_TEMP/server.log"
+
+          # `ollama create` requires a running Ollama server.
+          if [ ! -f "$PID_FILE" ] || ! kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+            echo "Starting ollama serve..."
+            nohup ollama serve > "$LOG" 2>&1 &
+            echo $! > "$PID_FILE"
+            echo "Ollama server PID: $!"
+          fi
+
+          READY=0
+          for i in $(seq 1 180); do
+            if curl -fsS --max-time 5 "$LOCAL_URL/v1/models" >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 2
+          done
+
+          if [ "$READY" != "1" ]; then
+            echo "Ollama server did not become ready in time" >&2
+            exit 1
+          fi
+
           shopt -s nullglob
           FILES=("$MODEL_DIR"/qwen2.5-7b-instruct-q4_k_m-*.gguf)
           if [ ${#FILES[@]} -eq 0 ]; then
@@ -453,11 +479,16 @@ jobs:
             echo "llama-server is ready!"
             curl -fsS "$LOCAL_URL/v1/models" | jq .
           else
-            echo "Starting ollama serve..."
-            nohup ollama serve > "$LOG" 2>&1 &
-            SERVER_PID=$!
-            echo "$SERVER_PID" > "$PID_FILE"
-            echo "Ollama server PID: $SERVER_PID"
+            if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+              echo "Ollama server already running (PID $(cat "$PID_FILE"))"
+              SERVER_PID="$(cat "$PID_FILE")"
+            else
+              echo "Starting ollama serve..."
+              nohup ollama serve > "$LOG" 2>&1 &
+              SERVER_PID=$!
+              echo "$SERVER_PID" > "$PID_FILE"
+              echo "Ollama server PID: $SERVER_PID"
+            fi
 
             echo "Waiting for ollama to become ready..."
 
